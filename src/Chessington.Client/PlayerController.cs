@@ -1,0 +1,203 @@
+using System.Numerics;
+using Chessington.Core;
+using Silk.NET.Input;
+
+namespace Chessington.Client;
+
+/// <summary>
+/// First-person Minecraft-style player: WASD + mouse look, Space to jump (clears 1-block mineral
+/// patches and pawns), gravity and smooth step-up onto low ledges.
+/// </summary>
+internal sealed class PlayerController
+{
+    public const float EyeHeight = 1.62f;
+    private const float Radius = 0.30f;
+    private const float WalkSpeed = 4.3f;
+    private const float SprintSpeed = 5.8f;
+    private const float MouseSensitivity = 0.0022f;
+    private const float Gravity = 26f;
+    private const float JumpSpeed = 8.0f;          // apex ~1.23 units: clears 1.0-high patches/pawns
+    private const float AirStepTolerance = 0.05f;  // airborne: feet must nearly clear a block top to enter it
+    public const float FovY = 70f * MathF.PI / 180f;
+
+    public Vector3 Position { get; private set; } = new(7f, 0f, 13.2f); // feet
+    public float Yaw { get; private set; } = 0f;
+    public float Pitch { get; private set; } = -0.26f;
+
+    private float _verticalVelocity;
+    private bool _grounded = true;
+    private bool _jumpHeld;
+
+    public Vector3 EyePosition => new(Position.X, Position.Y + EyeHeight, Position.Z);
+
+    public Vector3 ViewDirection => Vector3.Normalize(new Vector3(
+        MathF.Sin(Yaw) * MathF.Cos(Pitch),
+        MathF.Sin(Pitch),
+        -MathF.Cos(Yaw) * MathF.Cos(Pitch)));
+
+    public void AddLook(float dx, float dy)
+    {
+        Yaw += dx * MouseSensitivity;
+        Pitch -= dy * MouseSensitivity;
+        Pitch = Math.Clamp(Pitch, -1.45f, 1.45f);
+    }
+
+    /// <summary>Dev helper for screenshots: teleport and set view angles directly.</summary>
+    public void SetPose(float x, float z, float yaw, float pitch)
+    {
+        Position = new Vector3(x, 0f, z);
+        Yaw = yaw;
+        Pitch = Math.Clamp(pitch, -1.45f, 1.45f);
+        _verticalVelocity = 0f;
+        _grounded = true;
+        _jumpHeld = false;
+    }
+
+    public void Update(double dt, World world, IKeyboard keyboard)
+    {
+        float step = (float)dt;
+
+        // Jump on Space press (edge-triggered so holding doesn't auto-bunny-hop).
+        bool jumpDown = keyboard.IsKeyPressed(Key.Space);
+        if (jumpDown && !_jumpHeld && _grounded)
+        {
+            _verticalVelocity = JumpSpeed;
+            _grounded = false;
+        }
+        _jumpHeld = jumpDown;
+
+        // Horizontal movement relative to yaw.
+        float forwardInput = (keyboard.IsKeyPressed(Key.W) ? 1f : 0f) - (keyboard.IsKeyPressed(Key.S) ? 1f : 0f);
+        float strafeInput = (keyboard.IsKeyPressed(Key.D) ? 1f : 0f) - (keyboard.IsKeyPressed(Key.A) ? 1f : 0f);
+
+        if (forwardInput != 0f || strafeInput != 0f)
+        {
+            var forward = new Vector3(MathF.Sin(Yaw), 0f, -MathF.Cos(Yaw));
+            var right = new Vector3(MathF.Cos(Yaw), 0f, MathF.Sin(Yaw));
+            Vector3 wish = Vector3.Normalize(forward * forwardInput + right * strafeInput);
+
+            bool sprinting = keyboard.IsKeyPressed(Key.ShiftLeft) || keyboard.IsKeyPressed(Key.ShiftRight);
+            float distance = (sprinting ? SprintSpeed : WalkSpeed) * step;
+            float allowStep = _grounded ? Rules.StepUpHeight : AirStepTolerance;
+
+            float x = Position.X;
+            float z = Position.Z;
+
+            float nextX = Math.Clamp(x + wish.X * distance, Radius, BoardGeometry.FloorSize - Radius);
+            if (!Blocked(world, nextX, z, allowStep))
+                x = nextX;
+
+            float nextZ = Math.Clamp(z + wish.Z * distance, Radius, BoardGeometry.FloorSize - Radius);
+            if (!Blocked(world, x, nextZ, allowStep))
+                z = nextZ;
+
+            Position = new Vector3(x, Position.Y, z);
+        }
+
+        // Vertical: ground support, smooth step-up, gravity and landing.
+        float ground = GroundHeight(world, Position.X, Position.Z);
+        float y = Position.Y;
+
+        if (_grounded)
+        {
+            if (ground > y + 0.001f && ground - y <= Rules.StepUpHeight + 0.001f)
+            {
+                // Smoothly climb low ledges (partly mined patches).
+                y += (ground - y) * MathF.Min(1f, step * 14f);
+                if (y > ground - 0.002f)
+                    y = ground;
+                _verticalVelocity = 0f;
+            }
+            else if (ground < y - 0.001f)
+            {
+                // Walked off a ledge: start falling.
+                _grounded = false;
+            }
+            else
+            {
+                y = ground;
+                _verticalVelocity = 0f;
+            }
+        }
+
+        if (!_grounded)
+        {
+            _verticalVelocity -= Gravity * step;
+            y += _verticalVelocity * step;
+
+            if (_verticalVelocity <= 0f && y <= ground)
+            {
+                y = ground;
+                _verticalVelocity = 0f;
+                _grounded = true;
+            }
+        }
+
+        if (y < 0f)
+        {
+            y = 0f;
+            _verticalVelocity = 0f;
+            _grounded = true;
+        }
+
+        Position = new Vector3(Position.X, y, Position.Z);
+    }
+
+    /// <summary>Returns true if moving to (px, pz) would push the player's circle into a too-tall column.</summary>
+    private bool Blocked(World world, float px, float pz, float allowStep)
+    {
+        float feetY = Position.Y;
+        int minX = Math.Max(0, (int)MathF.Floor(px - Radius));
+        int maxX = Math.Min(BoardGeometry.FloorSize - 1, (int)MathF.Floor(px + Radius));
+        int minZ = Math.Max(0, (int)MathF.Floor(pz - Radius));
+        int maxZ = Math.Min(BoardGeometry.FloorSize - 1, (int)MathF.Floor(pz + Radius));
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            for (int x = minX; x <= maxX; x++)
+            {
+                float top = WorldQuery.ColumnTopHeight(world, x, z);
+                if (top <= feetY + allowStep)
+                    continue;
+
+                float nearestX = Math.Clamp(px, x, x + 1f);
+                float nearestZ = Math.Clamp(pz, z, z + 1f);
+                float dx = px - nearestX;
+                float dz = pz - nearestZ;
+                if (dx * dx + dz * dz < Radius * Radius)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Highest solid surface under the player's circle (floor, mineral block, pawn or piece top).</summary>
+    private static float GroundHeight(World world, float px, float pz)
+    {
+        float ground = 0f;
+        int minX = Math.Max(0, (int)MathF.Floor(px - Radius));
+        int maxX = Math.Min(BoardGeometry.FloorSize - 1, (int)MathF.Floor(px + Radius));
+        int minZ = Math.Max(0, (int)MathF.Floor(pz - Radius));
+        int maxZ = Math.Min(BoardGeometry.FloorSize - 1, (int)MathF.Floor(pz + Radius));
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            for (int x = minX; x <= maxX; x++)
+            {
+                float nearestX = Math.Clamp(px, x, x + 1f);
+                float nearestZ = Math.Clamp(pz, z, z + 1f);
+                float dx = px - nearestX;
+                float dz = pz - nearestZ;
+                if (dx * dx + dz * dz >= Radius * Radius)
+                    continue;
+
+                float top = WorldQuery.ColumnTopHeight(world, x, z);
+                if (top > ground)
+                    ground = top;
+            }
+        }
+
+        return ground;
+    }
+}

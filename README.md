@@ -1,0 +1,142 @@
+# Chessington
+
+Real-time multiplayer **3D chess meets Minecraft** arena game, built with **C# / .NET 10** and **Silk.NET + OpenGL 3.3**.
+
+You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the middle and a band of diamond-bearing mineral patches across the board. You start with two pawns and **0 minerals** — order pawns to mine, haul the minerals home, spend them on knights, bishops, rooks and queens, then move them like chess pieces (with fast slides and hops) to capture every enemy piece.
+
+![Gameplay](docs/images/gameplay.png)
+
+## Features
+
+- **First-person player** — WASD + mouse look, sprint, gravity and jumping (you can hop up onto 1-block-high mineral patches and pawns)
+- **Voxel arena** — 14×14 walkable floor, 8×8 board centered, procedurally generated 16×16 pixel textures (no asset files)
+- **Sculpted 3D pieces** — lathed pawn/rook/bishop/queen (ball finials, crenellated tower, mitre with slash), lofted swept-spine knight with mane, ears and eyes
+- **Mining economy** — pawns BFS-pathfind to a tile adjacent to a mineral patch, mine, haul the mineral home, repeat; patches are 1×1×1 blocks that lose 25% height per mineral
+- **Chess movement** — knights jump in L-shapes; bishops/rooks/queens slide fast (14 tiles/s) and are blocked by minerals and every piece; landing on an enemy captures it; only one piece per square
+- **Click-to-command RTS controls** — thick white hover boxes, yellow selection box, green/red destination square, 5-slot hotbar with smooth shaded piece icons (scroll wheel / 1–5 to select, right-click to buy)
+- **Look & feel** — real-time shadow mapping (PCF), additive-looking spark particles with white cores, mining squash-and-stretch animation, capture bursts, HUD with gem row, reserve bar and stats screen
+- **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen
+
+| Menu | Stats |
+| --- | --- |
+| ![Menu](docs/images/menu.png) | ![Stats](docs/images/stats.png) |
+
+![Particles](docs/images/particles.png)
+
+## Download & Play
+
+Grab the latest release from the [Releases page](https://github.com/simonberinglarsen/chessington/releases/latest):
+
+| Asset | Description |
+| --- | --- |
+| `Chessington-Client-win-x64-v0.1.0.zip` | Game client (Windows x64, self-contained) — includes host-and-play and join menu |
+| `Chessington-Server-win-x64-v0.1.0.zip` | Dedicated headless server (Windows x64, self-contained) |
+
+Unzip and run `Chessington.Client.exe` (no .NET install needed). Run `Chessington.Server.Host.exe [port]` for a dedicated server (default port `25000`).
+
+### Two-player quick start
+
+1. **Host:** launch `Chessington.Client.exe`, keep `SERVER HOST` as `127.0.0.1` (or your LAN IP) and `PORT` as `25000`, click **HOST GAME** (or press `F1`). You are **White**.
+2. **Join:** launch a second client, set `SERVER HOST` to the host's IP, click **JOIN GAME** (or press `Enter`). You are **Black**.
+3. When both players are connected a **3-2-1 countdown** starts, then **GO!** — mine minerals, buy pieces, capture all enemy pieces to win.
+
+> On another machine the host must allow the game / port `25000` through the firewall and be reachable on the network.
+
+### Dedicated server
+
+```powershell
+# from the release zip
+.\Chessington.Server.Host.exe 25000
+
+# or from source
+dotnet run --project src/Chessington.Server.Host -- 25000
+```
+
+Then both players start the client and click **JOIN GAME** with the server's IP.
+
+### Run from source
+
+Requirements: .NET 10 SDK, Windows (OpenGL 3.3 capable GPU).
+
+```powershell
+dotnet run --project src/Chessington.Client
+```
+
+## Controls
+
+### Menu
+| Input | Action |
+| --- | --- |
+| Click a field / `Tab` | Focus `SERVER HOST` or `PORT` |
+| Type / `Backspace` | Edit the focused field |
+| `F1` or click **HOST GAME** | Create a game (you are White) |
+| `Enter` or click **JOIN GAME** | Join a game at the entered host/port |
+| `Esc` | Quit |
+
+### Gameplay
+| Input | Action |
+| --- | --- |
+| `W A S D` / mouse | Move / look (first person) |
+| `Shift` | Sprint |
+| `Space` | Jump (clears 1-block mineral patches and pawns) |
+| Left click | Select one of your pieces (yellow box), then click a destination square or mineral patch |
+| Mouse wheel / `1`–`5` | Select hotbar slot (Pawn, Knight, Bishop, Rook, Queen) |
+| Right click | Buy the selected piece (spawns on your back rank) |
+| `Esc` | Release / recapture the mouse |
+| After a win: click **BACK TO MENU** or `Enter` / `Esc` | Return to the menu |
+
+Destination feedback while moving a piece: **green** square = legal, **red** = illegal. Combat is instant capture on landing.
+
+## Rules in brief
+
+- 8×8 board in the middle of a 14×14 floor; mineral band on ranks 4 and 5, four minerals per patch.
+- Each player starts with two pawns (d1/e1 for White, d8/e8 for Black) and 0 minerals.
+- A pawn costs 1, Knight 3, Bishop 4, Rook 5, Queen 9. New pieces spawn on your own back rank.
+- Pawns move one square per step (8-way) to mine a patch from an adjacent tile, carry one mineral home, deposit +1, and repeat until the patch is empty.
+- Knight jumps in L-shapes over anything; bishop/rook/queen slide and are blocked by minerals and pieces (own or enemy). An enemy piece on the landing square is captured. One piece per square, always.
+- A team with no pieces left loses; the winner drives the post-match stats screen.
+
+Full details: [docs/RULES.md](docs/RULES.md).
+
+## Project layout
+
+```text
+Chessington.slnx
+src/
+  Chessington.Core/        Board geometry, World, Piece, Rules (shared by server, client mirror)
+  Chessington.Server/      GameServer (authoritative simulation) + Net/ (TCP server, client, protocol)
+  Chessington.Server.Host/ Headless dedicated server console
+  Chessington.Client/      Silk.NET window, OpenGL renderer, HUD/menu/stats, input, particles, icons
+docs/
+  RULES.md                 Full ruleset
+  ARCHITECTURE.md          Architecture, networking protocol, rendering and build notes
+  images/                  Screenshots used in docs
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the technical deep dive.
+
+## Development / dev flags
+
+The client accepts a few developer flags (they auto-host a private solo server; `--demo` previews with 100 minerals):
+
+```powershell
+dotnet run --project src/Chessington.Client -- --demo          # buy one of each piece for a preview
+dotnet run --project src/Chessington.Client -- --menu          # boot straight into the menu
+dotnet run --project src/Chessington.Client -- --stats         # preview the post-match stats screen
+dotnet run --project src/Chessington.Client -- --fx            # preview capture particle bursts
+dotnet run --project src/Chessington.Client -- --host          # create a real game immediately
+dotnet run --project src/Chessington.Client -- --connect 127.0.0.1:25000
+dotnet run --project src/Chessington.Client -- --shot out.bmp [--demo|--menu|--stats|--fx] [--cam x z yaw pitch]
+```
+
+## Build
+
+```powershell
+dotnet build
+dotnet publish src/Chessington.Client -c Release -r win-x64 --self-contained true -o artifacts/client
+dotnet publish src/Chessington.Server.Host -c Release -r win-x64 --self-contained true -o artifacts/server
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
