@@ -60,12 +60,17 @@ internal sealed class VoxelRenderer : IDisposable
 
     private float _fbW = 1f;
     private float _fbH = 1f;
+    private bool _framebufferResizeHooked;
 
     /// <summary>When true, the next overlay frame logs fine-grained CPU/GL substep timings.</summary>
     public bool LogThisFrame { get; set; }
 
     public void Initialize(IWindow window)
     {
+        // Make Initialize safe to call again after a fullscreen/window mode switch:
+        // release any previous GL objects first, then rebuild them on the current context.
+        ReleaseGlResources();
+
         var gl = GL.GetApi(window);
         _gl = gl;
         ClientLog.Write($"[gl] vendor='{GlString(gl, StringName.Vendor)}' renderer='{GlString(gl, StringName.Renderer)}' version='{GlString(gl, StringName.Version)}' shadingLanguage='{GlString(gl, StringName.ShadingLanguageVersion)}'");
@@ -113,7 +118,22 @@ internal sealed class VoxelRenderer : IDisposable
         gl.FrontFace(FrontFaceDirection.Ccw);
 
         SetViewport(window);
-        window.FramebufferResize += _ => SetViewport(window);
+        if (!_framebufferResizeHooked)
+        {
+            window.FramebufferResize += _ => SetViewport(window);
+            _framebufferResizeHooked = true;
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds all OpenGL resources for the current window/context and re-applies the viewport.
+    /// Used after toggling fullscreen so the renderer always matches the new framebuffer resolution.
+    /// </summary>
+    public void Reinitialize(IWindow window)
+    {
+        ClientLog.Write($"[renderer] Reinitialize OpenGL fb={window.FramebufferSize.X}x{window.FramebufferSize.Y}");
+        Initialize(window);
+        ClientLog.Write($"[renderer] Reinitialize OpenGL DONE fb={window.FramebufferSize.X}x{window.FramebufferSize.Y}");
     }
 
     private void SetViewport(IWindow window)
@@ -2779,27 +2799,54 @@ internal sealed class VoxelRenderer : IDisposable
 
     public void Dispose()
     {
+        ReleaseGlResources();
+    }
+
+    private void ReleaseGlResources()
+    {
         if (_gl is null)
             return;
 
         GL gl = _gl;
-        gl.DeleteTexture(_blockTexture);
-        gl.DeleteTexture(_fontTexture);
-        gl.DeleteTexture(_iconTexture);
-        gl.DeleteTexture(_shadowTexture);
-        gl.DeleteFramebuffer(_shadowFbo);
-        gl.DeleteBuffer(_blockVbo);
-        gl.DeleteBuffer(_highlightVbo);
-        gl.DeleteBuffer(_hudVbo);
-        gl.DeleteBuffer(_particleVbo);
-        gl.DeleteVertexArray(_blockVao);
-        gl.DeleteVertexArray(_highlightVao);
-        gl.DeleteVertexArray(_hudVao);
-        gl.DeleteVertexArray(_particleVao);
-        gl.DeleteProgram(_program);
-        gl.DeleteProgram(_shadowProgram);
-        gl.DeleteProgram(_particleProgram);
+        try
+        {
+            DeleteIfSet(gl.DeleteTexture, _blockTexture);
+            DeleteIfSet(gl.DeleteTexture, _fontTexture);
+            DeleteIfSet(gl.DeleteTexture, _iconTexture);
+            DeleteIfSet(gl.DeleteTexture, _logoTexture);
+            DeleteIfSet(gl.DeleteTexture, _shadowTexture);
+            DeleteIfSet(gl.DeleteFramebuffer, _shadowFbo);
+            DeleteIfSet(gl.DeleteBuffer, _blockVbo);
+            DeleteIfSet(gl.DeleteBuffer, _highlightVbo);
+            DeleteIfSet(gl.DeleteBuffer, _hudVbo);
+            DeleteIfSet(gl.DeleteBuffer, _particleVbo);
+            DeleteIfSet(gl.DeleteVertexArray, _blockVao);
+            DeleteIfSet(gl.DeleteVertexArray, _highlightVao);
+            DeleteIfSet(gl.DeleteVertexArray, _hudVao);
+            DeleteIfSet(gl.DeleteVertexArray, _particleVao);
+            DeleteIfSet(gl.DeleteProgram, _program);
+            DeleteIfSet(gl.DeleteProgram, _shadowProgram);
+            DeleteIfSet(gl.DeleteProgram, _particleProgram);
+        }
+        catch (Exception ex)
+        {
+            ClientLog.Write($"[renderer] ReleaseGlResources warning: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        _blockTexture = _fontTexture = _iconTexture = _logoTexture = _shadowTexture = 0;
+        _shadowFbo = 0;
+        _blockVbo = _highlightVbo = _hudVbo = _particleVbo = 0;
+        _blockVao = _highlightVao = _hudVao = _particleVao = 0;
+        _program = _shadowProgram = _particleProgram = 0;
+        _bufferStates.Clear();
+        _worldVertexCount = 0;
         _gl = null;
+
+        static void DeleteIfSet(Action<uint> delete, uint id)
+        {
+            if (id != 0)
+                delete(id);
+        }
     }
 
     // ------------------------------------------------------------------ shaders

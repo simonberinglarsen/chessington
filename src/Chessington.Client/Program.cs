@@ -267,6 +267,7 @@ internal static class Program
         long lastF11DownTicks = 0;
         Vector2D<int> windowedPosition = default;
         bool hasWindowedPosition = false;
+        bool pendingRendererReinit = false;
 
         // Diagnostic frame logging state (see ClientLog / window-debug.log).
         long frameNumber = 0;
@@ -368,14 +369,54 @@ internal static class Program
             SetCpuDifficulty((BotDifficulty)WrapIndex((int)cpuDifficulty + direction, 3));
         }
 
+        // Pick a resolution the target monitor actually supports. Prefer the current video mode
+        // (the laptop screen's native/active mode), otherwise the largest mode reported by the
+        // monitor, and only fall back to the work-area size if the mode list is unavailable.
+        static (int W, int H) PickSupportedFullscreenResolution(IMonitor monitor)
+        {
+            Vector2D<int>? current = monitor.VideoMode.Resolution;
+            if (current.HasValue && current.Value.X > 0 && current.Value.Y > 0)
+                return (current.Value.X, current.Value.Y);
+
+            try
+            {
+                Vector2D<int> best = default;
+                int bestArea = 0;
+                foreach (VideoMode mode in monitor.GetAllVideoModes())
+                {
+                    Vector2D<int>? r = mode.Resolution;
+                    if (!r.HasValue || r.Value.X <= 0 || r.Value.Y <= 0)
+                        continue;
+                    int area = r.Value.X * r.Value.Y;
+                    if (area > bestArea)
+                    {
+                        best = r.Value;
+                        bestArea = area;
+                    }
+                }
+
+                if (bestArea > 0)
+                {
+                    ClientLog.Write($"[fullscreen] monitor '{monitor.Name}' current mode unavailable; using largest supported mode {best.X}x{best.Y}");
+                    return (best.X, best.Y);
+                }
+            }
+            catch (Exception ex)
+            {
+                ClientLog.Write($"[fullscreen] monitor '{monitor.Name}' mode query failed: {ex.GetType().Name}: {ex.Message}; using bounds");
+            }
+
+            Vector2D<int> bounds = monitor.Bounds.Size;
+            return bounds.X > 0 && bounds.Y > 0 ? (bounds.X, bounds.Y) : (1280, 800);
+        }
+
         // Monitor.Bounds is the work area on Windows (taskbar excluded); the full video-mode
         // resolution is what a borderless fullscreen window has to cover.
         static (int X, int Y, int W, int H) MonitorFullBounds(IMonitor monitor)
         {
             var origin = monitor.Bounds.Origin;
-            Vector2D<int>? resolution = monitor.VideoMode.Resolution;
-            Vector2D<int> size = resolution ?? monitor.Bounds.Size;
-            return (origin.X, origin.Y, size.X, size.Y);
+            (int w, int h) = PickSupportedFullscreenResolution(monitor);
+            return (origin.X, origin.Y, w, h);
         }
 
         (int X, int Y, int W, int H) GetTargetMonitorBounds()
@@ -486,7 +527,14 @@ internal static class Program
                         }
                     }
 
-                    ClientLog.Write($"[fullscreen]   target monitor rect=({mx},{my}) {mw}x{mh}");
+                    // On Intel UHD drivers a borderless window sized exactly to the monitor's
+                    // supported video-mode resolution can stall for seconds per frame. Extending
+                    // 1 px past the right/bottom edge still covers the entire screen and keeps
+                    // frame pacing normal.
+                    bool hasExplicitSize = !string.IsNullOrEmpty(sizeOverride);
+                    int targetW = hasExplicitSize ? mw : mw + 1;
+                    int targetH = hasExplicitSize ? mh : mh + 1;
+                    ClientLog.Write($"[fullscreen]   target monitor rect=({mx},{my}) {targetW}x{targetH} (supported={mw}x{mh}, oversize={(hasExplicitSize ? 0 : 1)})");
 
                     window.WindowState = WindowState.Normal;
                     Step("set WindowState=Normal");
@@ -496,8 +544,8 @@ internal static class Program
                     Step("set TopMost=true");
                     window.Position = new Vector2D<int>(mx, my);
                     Step($"set Position={mx},{my}");
-                    window.Size = new Vector2D<int>(mw, mh);
-                    Step($"set Size={mw}x{mh}");
+                    window.Size = new Vector2D<int>(targetW, targetH);
+                    Step($"set Size={targetW}x{targetH}");
                 }
                 else
                 {
@@ -521,6 +569,10 @@ internal static class Program
                 // Re-assert the cursor mode after the window mode switch.
                 SetMouseCaptured(mouseCaptured);
                 Step("SetMouseCaptured");
+
+                // The framebuffer resolution changed; rebuild OpenGL resources on the next frame
+                // once the native window has settled at its new size.
+                pendingRendererReinit = true;
             }
             catch (Exception ex)
             {
@@ -1484,6 +1536,22 @@ internal static class Program
             long phaseFb = Stopwatch.GetTimestamp();
             if (fb.X <= 0 || fb.Y <= 0)
                 return;
+
+            if (pendingRendererReinit)
+            {
+                pendingRendererReinit = false;
+                ClientLog.Write($"[renderer] window mode changed -> reinitializing OpenGL at {fb.X}x{fb.Y} | {WinSnap()}");
+                try
+                {
+                    renderer.Reinitialize(window);
+                }
+                catch (Exception ex)
+                {
+                    ClientLog.Write($"[renderer] Reinitialize FAILED: {ex.GetType().Name}: {ex.Message}");
+                }
+
+                logFramesRemaining = Math.Max(logFramesRemaining, 120);
+            }
 
             // ----- Menu screens -----
             if (IsMenuScreen(screen))
