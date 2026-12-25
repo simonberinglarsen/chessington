@@ -12,10 +12,13 @@ You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the
 - **Voxel arena** — 14×14 walkable floor, 8×8 board centered, procedurally generated 16×16 pixel textures (no asset files)
 - **Sculpted 3D pieces** — lathed pawn/rook/bishop/queen (ball finials, crenellated tower, mitre with slash), lofted swept-spine knight with mane, ears and eyes
 - **Mining economy** — pawns BFS-pathfind to a tile adjacent to a mineral patch, mine, haul the mineral home, repeat; patches are 1×1×1 blocks that lose 25% height per mineral
-- **Chess movement** — knights jump in L-shapes; bishops/rooks/queens slide fast (14 tiles/s) and are blocked by minerals and every piece; landing on an enemy captures it; only one piece per square
+- **Chess movement** — knights jump in L-shapes; bishops/rooks/queens slide fast (14 tiles/s) and are blocked by minerals and every piece; landing on an enemy captures it; only one piece per square; every piece and pawn is confined to the 8×8 board (the outer grass ring is for the first-person player only)
 - **Click-to-command RTS controls** — thick white hover boxes, yellow selection box, green/red destination square, 5-slot hotbar with smooth shaded piece icons (scroll wheel / 1–5 to select, right-click to buy)
 - **Look & feel** — real-time shadow mapping (PCF), additive-looking spark particles with white cores, mining squash-and-stretch animation, capture bursts, HUD with gem row, reserve bar and stats screen
 - **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen
+- **Single player vs CPU** — **SINGLE PLAYER** → level **EASY / MEDIUM / HARD** → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
+- **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity and field of view; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. The main menu shows a procedural Minecraft-style stone-block **CHESSINGTON** logo built at startup
+- **Offline bot arena** — the same AI brain can self-play matches headless as fast as the CPU allows, to test and tune strategies
 
 | Menu | Stats |
 | --- | --- |
@@ -64,14 +67,18 @@ dotnet run --project src/Chessington.Client
 
 ## Controls
 
-### Menu
+### Menus
 | Input | Action |
 | --- | --- |
-| Click a field / `Tab` | Focus `SERVER HOST` or `PORT` |
-| Type / `Backspace` | Edit the focused field |
-| `F1` or click **HOST GAME** | Create a game (you are White) |
-| `Enter` or click **JOIN GAME** | Join a game at the entered host/port |
-| `Esc` | Quit |
+| Main: click a button, or `Up`/`Down` + `Enter` | Open **MULTIPLAYER**, **SINGLE PLAYER** or **SETTINGS** |
+| Multiplayer: click a field or `Tab`, type, `Backspace` | Edit **IP** / **PORT** |
+| Multiplayer: `F1` or click **HOST** | Create a multiplayer game on that port (you are White) |
+| Multiplayer: `Enter` or click **JOIN** | Join the game at IP:PORT |
+| Single player: `Left`/`Right` or click a level | Choose **EASY** (Easy), **MEDIUM** (Normal — the default) or **HARD** |
+| Single player: `Enter` or click **START** | Start a single-player match vs the CPU (you are White, CPU is Black) |
+| Settings: `Up`/`Down` to select, `Left`/`Right`/`Enter` to change | Fullscreen, VSync, Window size, Mouse sensitivity, Field of view |
+| `F11` (any screen, also mid-match) | Toggle borderless fullscreen; the setting is saved |
+| `Esc` | Back to the main menu; quit from the main menu |
 
 ### Gameplay
 | Input | Action |
@@ -94,6 +101,7 @@ Destination feedback while moving a piece: **green** square = legal, **red** = i
 - A pawn costs 1, Knight 3, Bishop 4, Rook 5, Queen 9. New pieces spawn on your own back rank.
 - Pawns move one square per step (8-way) to mine a patch from an adjacent tile, carry one mineral home, deposit +1, and repeat until the patch is empty.
 - Knight jumps in L-shapes over anything; bishop/rook/queen slide and are blocked by minerals and pieces (own or enemy). An enemy piece on the landing square is captured. One piece per square, always.
+- **Nobody leaves the board:** all pieces and pawns are confined to the 8×8 board. The mineral band splits the board in two until mining clears a column/gap (for sliders) or a landing tile (for knights).
 - A team with no pieces left loses; the winner drives the post-match stats screen.
 
 Full details: [docs/RULES.md](docs/RULES.md).
@@ -107,9 +115,12 @@ src/
   Chessington.Server/      GameServer (authoritative simulation) + Net/ (TCP server, client, protocol)
   Chessington.Server.Host/ Headless dedicated server console
   Chessington.Client/      Silk.NET window, OpenGL renderer, HUD/menu/stats, input, particles, icons
+  Chessington.Bot/         AI brain: coverage map, lookahead, economy/tactics, build orders, TCP bot client, offline arena
+  Chessington.Bot.Host/    Console bot client + arena runner
 docs/
   RULES.md                 Full ruleset
   ARCHITECTURE.md          Architecture, networking protocol, rendering and build notes
+  BOT.md                   How the CPU opponent works, its openings, timings and the arena
   images/                  Screenshots used in docs
 ```
 
@@ -121,13 +132,30 @@ The client accepts a few developer flags (they auto-host a private solo server; 
 
 ```powershell
 dotnet run --project src/Chessington.Client -- --demo          # buy one of each piece for a preview
-dotnet run --project src/Chessington.Client -- --menu          # boot straight into the menu
+dotnet run --project src/Chessington.Client -- --menu          # boot straight into the main menu
+dotnet run --project src/Chessington.Client -- --menu --screen settings --shot out.bmp   # screenshot any menu screen (main|multiplayer|singleplayer|settings)
 dotnet run --project src/Chessington.Client -- --stats         # preview the post-match stats screen
 dotnet run --project src/Chessington.Client -- --fx            # preview capture particle bursts
 dotnet run --project src/Chessington.Client -- --host          # create a real game immediately
+dotnet run --project src/Chessington.Client -- --cpu [--cpu-level easy|normal|hard]   # single player vs CPU
 dotnet run --project src/Chessington.Client -- --connect 127.0.0.1:25000
 dotnet run --project src/Chessington.Client -- --shot out.bmp [--demo|--menu|--stats|--fx] [--cam x z yaw pitch]
 ```
+
+### Bot / CPU opponent
+
+```powershell
+# Join any server as a bot player (e.g. dedicated server on 25000)
+dotnet run --project src/Chessington.Bot.Host -- --port 25000 --opening queen --difficulty normal
+
+# Offline arena: all openings play each other on the real simulation, headless and fast
+dotnet run --project src/Chessington.Bot.Host -c Release -- arena --games 1
+
+# Single pairing, e.g. does the knight rush beat the greedy queen?
+dotnet run --project src/Chessington.Bot.Host -c Release -- arena --white knight --black queen --games 5
+```
+
+See [docs/BOT.md](docs/BOT.md) for the brain architecture, openings and arena results.
 
 ## Build
 

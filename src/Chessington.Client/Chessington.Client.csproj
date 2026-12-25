@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\Chessington.Bot\Chessington.Bot.csproj" />
     <ProjectReference Include="..\Chessington.Core\Chessington.Core.csproj" />
     <ProjectReference Include="..\Chessington.Server\Chessington.Server.csproj" />
   </ItemGroup>

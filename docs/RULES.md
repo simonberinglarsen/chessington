@@ -6,7 +6,7 @@ Chessington is a real-time 1v1 game: Minecraft-style first-person world + chess-
 
 - The floor is a **14×14** walkable grid of voxel tiles.
 - The **8×8 board** sits in the centre (files a–h map to floor x = 3..10, ranks 1–8 map to floor z = 10..3; White's home rank 1 is nearest the camera, Black's rank 8 is far).
-- The outer 3-tile ring is open grass. Everything on the floor is walkable by the player.
+- The outer 3-tile ring is open grass. It is walkable by the first-person **player only** — pieces and pawns can never leave the 8×8 board.
 - A band of **mineral patches** fills board ranks **4 and 5** (16 tiles).
   - Each patch starts as a full **1×1×1 block** holding **4 minerals**.
   - Each mineral mined removes **25% of the block height**: `1.0 → 0.75 → 0.5 → 0.25 → gone`.
@@ -29,9 +29,9 @@ Chessington is a real-time 1v1 game: Minecraft-style first-person world + chess-
 
 ## Pawns and mining
 
-- A pawn moves **1 square per step in any of 8 directions**. Steps take 0.5 s.
+- A pawn moves **1 square per step in any of 8 directions**, always staying on the 8×8 board. Steps take 0.5 s.
 - To mine, select one of your pawns and click a mineral patch (must still contain minerals).
-- Pawns **cannot stand on mineral patches or on other pieces**. They pathfind (BFS, 8-way) around minerals, pieces, and other pawns' home squares to the nearest free tile **adjacent** to the target patch.
+- Pawns **cannot stand on mineral patches or on other pieces**, and never leave the 8×8 board (edge patches are mined from the adjacent in-board squares). They pathfind (BFS, 8-way) around minerals, pieces, and other pawns' home squares to the nearest free tile **adjacent** to the target patch that lies on the board.
 - Mining one mineral takes **1.0 s** of standing adjacent to the patch (with a chopping animation).
 - After extracting 1 mineral the pawn carries it back to its **home square** (the square it started on / spawned on), delivers it (+1 mineral), and — if the patch still has minerals — automatically walks back to mine again, until the patch is empty.
 - If a patch is emptied by someone else the pawn stops.
@@ -40,6 +40,8 @@ Chessington is a real-time 1v1 game: Minecraft-style first-person world + chess-
 
 ## Moving knight, bishop, rook and queen
 
+- **Every piece stays on the 8×8 board.** The outer grass ring is not a playable square; moves whose destination is off the board are rejected (red hover box).
+- Because the mineral band spans ranks 4 and 5, the board is split into two halves at the start: sliders can only cross once a whole column (or diagonal gap) is mined clear, and a knight can only cross by landing on a cleared tile. The double-pawn hole opening exists precisely to open such a crossing.
 - Click your piece (it gets a yellow selection box), then click a destination square.
   - While a piece is selected the hovered destination tile is outlined **green** if legal, **red** if illegal.
 - **No piece may enter or land on a mineral patch** (pawns mine from adjacent tiles; all others are blocked).

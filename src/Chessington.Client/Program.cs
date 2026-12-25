@@ -1,4 +1,6 @@
-﻿using System.Numerics;
+﻿using System.Diagnostics;
+using System.Numerics;
+using Chessington.Bot;
 using Chessington.Core;
 using Chessington.Server;
 using Chessington.Server.Net;
@@ -30,19 +32,55 @@ internal static class Program
 
     private enum Screen
     {
-        Menu,
+        Main,
+        Multiplayer,
+        SinglePlayer,
+        Settings,
         Connecting,
         Playing,
     }
 
+    private static bool IsMenuScreen(Screen s) => s is Screen.Main or Screen.Multiplayer or Screen.SinglePlayer or Screen.Settings;
+
+    private static BotDifficulty ParseCpuLevel(string s) => s.ToLowerInvariant() switch
+    {
+        "easy" or "e" => BotDifficulty.Easy,
+        "hard" or "h" => BotDifficulty.Hard,
+        _ => BotDifficulty.Normal,
+    };
+
+    private static Screen ParseScreenArg(string s) => s.ToLowerInvariant() switch
+    {
+        "multiplayer" or "mp" => Screen.Multiplayer,
+        "singleplayer" or "single" or "sp" => Screen.SinglePlayer,
+        "settings" => Screen.Settings,
+        _ => Screen.Main,
+    };
+
+    private static int WrapIndex(int index, int count) => ((index % count) + count) % count;
+
+    private static string SettingsRowName(int row) => row switch
+    {
+        0 => "Fullscreen",
+        1 => "VSync",
+        2 => "WindowSize",
+        3 => "MouseSensitivity",
+        4 => "FovDegrees",
+        _ => "Unknown",
+    };
+
     private static int Main(string[] args)
     {
+        ClientLog.Init();
         string? shotPath = null;
         bool demoPieces = false;
         bool fxDemo = false;
         bool forceMenu = false;
         bool statsDemo = false;
         bool hostRequested = false;
+        bool cpuRequested = false;
+        BotDifficulty? cpuDifficultyArg = null;
+        string? screenArg = null;
         string? connectArg = null;
         string hostInput = "127.0.0.1";
         string portInput = "25000";
@@ -70,6 +108,15 @@ internal static class Program
                 case "--host":
                     hostRequested = true;
                     break;
+                case "--cpu":
+                    cpuRequested = true;
+                    break;
+                case "--cpu-level" when i + 1 < args.Length:
+                    cpuDifficultyArg = ParseCpuLevel(args[++i]);
+                    break;
+                case "--screen" when i + 1 < args.Length:
+                    screenArg = args[++i];
+                    break;
                 case "--connect" when i + 1 < args.Length:
                     connectArg = args[++i];
                     break;
@@ -94,14 +141,18 @@ internal static class Program
             }
         }
 
+        GameSettings settings = shotPath is not null ? new GameSettings() : GameSettings.Load();
+        BotDifficulty cpuDifficulty = cpuDifficultyArg ?? ParseCpuLevel(settings.CpuLevel);
+        settings.CpuLevel = cpuDifficulty.ToString();
+
         bool menuShot = shotPath is not null && forceMenu;
-        bool devPreview = !forceMenu && connectArg is null && !hostRequested
+        bool devPreview = !forceMenu && connectArg is null && !hostRequested && !cpuRequested
             && (shotPath is not null || demoPieces || fxDemo || statsDemo || cam is not null);
 
         var options = WindowOptions.Default;
-        options.Size = new Vector2D<int>(1280, 800);
+        options.Size = new Vector2D<int>(settings.WindowWidth, settings.WindowHeight);
         options.Title = "Chessington";
-        options.VSync = true;
+        options.VSync = settings.VSync;
         options.API = new GraphicsAPI(
             ContextAPI.OpenGL,
             ContextProfile.Core,
@@ -109,15 +160,70 @@ internal static class Program
             new APIVersion(3, 3));
         options.PreferredDepthBufferBits = 24;
 
+        ClientLog.Write($"[startup] WindowOptions size={options.Size.X}x{options.Size.Y} vsync={options.VSync} api={options.API.API} {options.API.Version} profile={options.API.Profile} depthBits={options.PreferredDepthBufferBits}");
+        ClientLog.Write($"[startup] settings: fullscreen={settings.Fullscreen} vsync={settings.VSync} size={settings.WindowWidth}x{settings.WindowHeight} sens={settings.MouseSensitivity} fov={settings.FovDegrees} cpu={settings.CpuLevel} cpuArg={cpuDifficultyArg?.ToString() ?? "null"} screenArg={screenArg ?? "null"} shotPath={shotPath ?? "null"} forceMenu={forceMenu}");
+
         using IWindow window = Window.Create(options);
+
+        string WinSnap()
+        {
+            try
+            {
+                return $"pos={window.Position.X},{window.Position.Y} size={window.Size.X}x{window.Size.Y} fb={window.FramebufferSize.X}x{window.FramebufferSize.Y} state={window.WindowState} border={window.WindowBorder} top={window.TopMost} vsync={window.VSync}";
+            }
+            catch (Exception ex)
+            {
+                return $"<snapshot failed: {ex.GetType().Name}: {ex.Message}>";
+            }
+        }
+
+        void LogMonitors(string when)
+        {
+            try
+            {
+                int i = 0;
+                foreach (IMonitor m in Silk.NET.Windowing.Monitor.GetMonitors(window))
+                {
+                    Vector2D<int>? res = m.VideoMode.Resolution;
+                    ClientLog.Write($"[monitor:{when}] #{i++} name='{m.Name}' index={m.Index} bounds=({m.Bounds.Origin.X},{m.Bounds.Origin.Y}) {m.Bounds.Size.X}x{m.Bounds.Size.Y} video={res?.X}x{res?.Y}@{m.VideoMode.RefreshRate}Hz gamma={m.Gamma}");
+                    try
+                    {
+                        var modes = new List<string>();
+                        foreach (VideoMode mode in m.GetAllVideoModes())
+                        {
+                            Vector2D<int>? r = mode.Resolution;
+                            modes.Add($"{r?.X}x{r?.Y}@{mode.RefreshRate}");
+                        }
+
+                        ClientLog.Write($"[monitor:{when}] #{i - 1} videoModes({modes.Count}): {string.Join(", ", modes)}");
+                    }
+                    catch (Exception ex)
+                    {
+                        ClientLog.Write($"[monitor:{when}] #{i - 1} videoModes query failed: {ex.GetType().Name}: {ex.Message}");
+                    }
+                }
+
+                IMonitor main = Silk.NET.Windowing.Monitor.GetMainMonitor(window);
+                Vector2D<int>? mainRes = main.VideoMode.Resolution;
+                ClientLog.Write($"[monitor:{when}] main name='{main.Name}' bounds=({main.Bounds.Origin.X},{main.Bounds.Origin.Y}) {main.Bounds.Size.X}x{main.Bounds.Size.Y} video={mainRes?.X}x{mainRes?.Y}@{main.VideoMode.RefreshRate}Hz");
+            }
+            catch (Exception ex)
+            {
+                ClientLog.Write($"[monitor:{when}] failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        ClientLog.Write("[startup] window created (native window is not initialized until Load; snapshot is taken in Load)");
 
         var renderer = new VoxelRenderer();
         var player = new PlayerController();
+        player.LookSensitivity = (float)settings.MouseSensitivity;
+        player.SetFovDegrees(settings.FovDegrees);
         var particles = new ParticleSystem();
         var viewWorld = new World();
         var viewValidator = new GameServer(viewWorld, 0);
 
-        Screen screen = Screen.Menu;
+        Screen screen = forceMenu && screenArg is not null ? ParseScreenArg(screenArg) : Screen.Main;
         IInputContext? input = null;
         IKeyboard? keyboard = null;
         IMouse? mouse = null;
@@ -128,6 +234,8 @@ internal static class Program
         // Networking / match state.
         NetworkServer? hostServer = null;
         NetworkClient? netClient = null;
+        BotClient? cpuBot = null;
+        int cpuStartPort = -1;
         Task<NetworkClient?>? connectTask = null;
         string connectError = "";
         Team myTeam = Team.White;
@@ -152,6 +260,21 @@ internal static class Program
         string status = "";
         bool statusIsError = false;
         int hoverButton = -1;
+        int mainSelected = 0;
+        int settingsRow = 0;
+        int hoverRow = -1;
+        bool connectWasCpu = false;
+        long lastF11DownTicks = 0;
+        Vector2D<int> windowedPosition = default;
+        bool hasWindowedPosition = false;
+
+        // Diagnostic frame logging state (see ClientLog / window-debug.log).
+        long frameNumber = 0;
+        int logFramesRemaining = 0;
+        long renderLastFrameTicks = 0;
+        long heartbeatStartTicks = 0;
+        int heartbeatFrames = 0;
+        double heartbeatMaxGapMs = 0;
 
         // Interaction / HUD state.
         Piece? selectedPiece = null;
@@ -202,8 +325,336 @@ internal static class Program
             buyFlashTimer = 0f;
         }
 
+        void StopCpu()
+        {
+            if (cpuBot is not null)
+            {
+                cpuBot.Dispose();
+                cpuBot = null;
+            }
+
+            cpuStartPort = -1;
+        }
+
+        void StartCpuClient(int port)
+        {
+            StopCpu();
+            var bot = new BotClient();
+            cpuBot = bot;
+            BotOptions botOptions = BotOptions.ForDifficulty(cpuDifficulty, seed: Environment.TickCount);
+            Console.WriteLine($"[cpu] joining as Black | level {cpuDifficulty} | opening {botOptions.Opening}");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await bot.RunAsync("127.0.0.1", port, botOptions).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // CPU connection is torn down on ReturnToMenu / disconnect.
+                }
+            });
+        }
+
+        void SetCpuDifficulty(BotDifficulty difficulty)
+        {
+            cpuDifficulty = difficulty;
+            settings.CpuLevel = difficulty.ToString();
+            settings.Save();
+        }
+
+        void CycleCpuDifficulty(int direction)
+        {
+            SetCpuDifficulty((BotDifficulty)WrapIndex((int)cpuDifficulty + direction, 3));
+        }
+
+        // Monitor.Bounds is the work area on Windows (taskbar excluded); the full video-mode
+        // resolution is what a borderless fullscreen window has to cover.
+        static (int X, int Y, int W, int H) MonitorFullBounds(IMonitor monitor)
+        {
+            var origin = monitor.Bounds.Origin;
+            Vector2D<int>? resolution = monitor.VideoMode.Resolution;
+            Vector2D<int> size = resolution ?? monitor.Bounds.Size;
+            return (origin.X, origin.Y, size.X, size.Y);
+        }
+
+        (int X, int Y, int W, int H) GetTargetMonitorBounds()
+        {
+            try
+            {
+                Vector2D<int> pos = window.Position;
+                Vector2D<int> size = window.Size;
+                int cx = pos.X + size.X / 2;
+                int cy = pos.Y + size.Y / 2;
+                ClientLog.Write($"[fullscreen] GetTargetMonitorBounds: window pos={pos.X},{pos.Y} size={size.X}x{size.Y} centre={cx},{cy}");
+
+                int i = 0;
+                foreach (IMonitor monitor in Silk.NET.Windowing.Monitor.GetMonitors(window))
+                {
+                    var bounds = monitor.Bounds;
+                    bool contains = cx >= bounds.Origin.X && cx < bounds.Origin.X + bounds.Size.X
+                        && cy >= bounds.Origin.Y && cy < bounds.Origin.Y + bounds.Size.Y;
+                    ClientLog.Write($"[fullscreen]   candidate #{i++} bounds=({bounds.Origin.X},{bounds.Origin.Y}) {bounds.Size.X}x{bounds.Size.Y} containsCentre={contains}");
+                    if (contains)
+                        return MonitorFullBounds(monitor);
+                }
+
+                IMonitor main = Silk.NET.Windowing.Monitor.GetMainMonitor(window);
+                ClientLog.Write($"[fullscreen]   no monitor contained the centre; falling back to main '{main.Name}'");
+                return MonitorFullBounds(main);
+            }
+            catch (Exception ex)
+            {
+                ClientLog.Write($"[fullscreen] GetTargetMonitorBounds FAILED: {ex.GetType().Name}: {ex.Message}; fallback to window size");
+                return (0, 0, window.Size.X, window.Size.Y);
+            }
+        }
+
+        void ApplyFullscreen()
+        {
+            // Manual borderless fullscreen: an undecorated normal window stretched over the whole
+            // monitor. WindowState.Fullscreen goes through glfwSetWindowMonitor (exclusive-style
+            // monitor path), which on some Windows setups starts blinking/cycling the display a
+            // few seconds after switching. A borderless window never touches the monitor mode.
+            long startTicks = Stopwatch.GetTimestamp();
+            double Ms() => (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
+
+            void Step(string what)
+            {
+                ClientLog.Write($"[fullscreen]   {what} -> +{Ms():0.0}ms | {WinSnap()}");
+            }
+
+            ClientLog.Write($"[fullscreen] ApplyFullscreen START settings.Fullscreen={settings.Fullscreen} hasWindowedPosition={hasWindowedPosition} windowedPosition={windowedPosition.X},{windowedPosition.Y} | {WinSnap()}");
+            try
+            {
+                bool stateMode = Environment.GetEnvironmentVariable("CHESSINGTON_FS_MODE") == "state";
+                if (stateMode)
+                    ClientLog.Write("[fullscreen]   mode=WindowState.Fullscreen (GLFW monitor path, experimental)");
+                else
+                    ClientLog.Write("[fullscreen]   mode=manual borderless window");
+
+                if (settings.Fullscreen && stateMode)
+                {
+                    if (!hasWindowedPosition)
+                    {
+                        windowedPosition = window.Position;
+                        hasWindowedPosition = true;
+                        ClientLog.Write($"[fullscreen]   saved windowed position {windowedPosition.X},{windowedPosition.Y}");
+                    }
+
+                    window.WindowState = WindowState.Fullscreen;
+                    Step("set WindowState=Fullscreen");
+                }
+                else if (!settings.Fullscreen && stateMode)
+                {
+                    window.WindowState = WindowState.Normal;
+                    Step("set WindowState=Normal");
+                    window.WindowBorder = WindowBorder.Resizable;
+                    Step("set WindowBorder=Resizable");
+                    window.TopMost = false;
+                    Step("set TopMost=false");
+                    if (hasWindowedPosition)
+                    {
+                        window.Position = windowedPosition;
+                        Step($"restore Position={windowedPosition.X},{windowedPosition.Y}");
+                    }
+
+                    window.Size = new Vector2D<int>(settings.WindowWidth, settings.WindowHeight);
+                    Step($"restore Size={settings.WindowWidth}x{settings.WindowHeight}");
+                    hasWindowedPosition = false;
+                }
+                else if (settings.Fullscreen)
+                {
+                    if (!hasWindowedPosition)
+                    {
+                        windowedPosition = window.Position;
+                        hasWindowedPosition = true;
+                        ClientLog.Write($"[fullscreen]   saved windowed position {windowedPosition.X},{windowedPosition.Y}");
+                    }
+
+                    (int mx, int my, int mw, int mh) = GetTargetMonitorBounds();
+                    // Diagnostic override for resolution experiments: CHESSINGTON_FS_SIZE=WxH
+                    string? sizeOverride = Environment.GetEnvironmentVariable("CHESSINGTON_FS_SIZE");
+                    if (!string.IsNullOrEmpty(sizeOverride))
+                    {
+                        string[] parts = sizeOverride.Split('x', 'X');
+                        if (parts.Length == 2 && int.TryParse(parts[0], out int ow) && int.TryParse(parts[1], out int oh) && ow > 0 && oh > 0)
+                        {
+                            mw = ow;
+                            mh = oh;
+                            ClientLog.Write($"[fullscreen]   SIZE OVERRIDE active: {mw}x{mh}");
+                        }
+                    }
+
+                    ClientLog.Write($"[fullscreen]   target monitor rect=({mx},{my}) {mw}x{mh}");
+
+                    window.WindowState = WindowState.Normal;
+                    Step("set WindowState=Normal");
+                    window.WindowBorder = WindowBorder.Hidden;
+                    Step("set WindowBorder=Hidden");
+                    window.TopMost = true;
+                    Step("set TopMost=true");
+                    window.Position = new Vector2D<int>(mx, my);
+                    Step($"set Position={mx},{my}");
+                    window.Size = new Vector2D<int>(mw, mh);
+                    Step($"set Size={mw}x{mh}");
+                }
+                else
+                {
+                    window.TopMost = false;
+                    Step("set TopMost=false");
+                    window.WindowState = WindowState.Normal;
+                    Step("set WindowState=Normal");
+                    window.WindowBorder = WindowBorder.Resizable;
+                    Step("set WindowBorder=Resizable");
+                    if (hasWindowedPosition)
+                    {
+                        window.Position = windowedPosition;
+                        Step($"restore Position={windowedPosition.X},{windowedPosition.Y}");
+                    }
+
+                    window.Size = new Vector2D<int>(settings.WindowWidth, settings.WindowHeight);
+                    Step($"restore Size={settings.WindowWidth}x{settings.WindowHeight}");
+                    hasWindowedPosition = false;
+                }
+
+                // Re-assert the cursor mode after the window mode switch.
+                SetMouseCaptured(mouseCaptured);
+                Step("SetMouseCaptured");
+            }
+            catch (Exception ex)
+            {
+                ClientLog.Write($"[fullscreen] ApplyFullscreen EXCEPTION after {Ms():0.0}ms: {ex.GetType().Name}: {ex.Message}");
+            }
+
+            logFramesRemaining = Math.Max(logFramesRemaining, 120);
+            ClientLog.Write($"[fullscreen] ApplyFullscreen DONE in {Ms():0.0}ms | {WinSnap()}");
+        }
+
+        void ToggleFullscreen()
+        {
+            long startTicks = Stopwatch.GetTimestamp();
+            ClientLog.Write($"[fullscreen] ToggleFullscreen REQUESTED: settings.Fullscreen {settings.Fullscreen} -> {!settings.Fullscreen} | {WinSnap()}");
+            settings.Fullscreen = !settings.Fullscreen;
+            ApplyFullscreen();
+            settings.Save();
+            double ms = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
+            ClientLog.Write($"[fullscreen] ToggleFullscreen FINISHED in {ms:0.0}ms | {WinSnap()}");
+        }
+
+        void ToggleVsync()
+        {
+            ClientLog.Write($"[settings] ToggleVsync before: settings.VSync={settings.VSync} | {WinSnap()}");
+            settings.VSync = !settings.VSync;
+            window.VSync = settings.VSync;
+            ClientLog.Write($"[settings] ToggleVsync after window.VSync={settings.VSync}: | {WinSnap()}");
+            settings.Save();
+        }
+
+        void ChangeSetting(int row, int direction)
+        {
+            ClientLog.Write($"[settings] ChangeSetting row={row} ({SettingsRowName(row)}) dir={direction} | {WinSnap()}");
+            switch (row)
+            {
+                case 0:
+                    ToggleFullscreen();
+                    break;
+                case 1:
+                    ToggleVsync();
+                    break;
+                case 2:
+                {
+                    int idx = 0;
+                    for (int i = 0; i < GameSettings.WindowSizes.Length; i++)
+                    {
+                        if (GameSettings.WindowSizes[i].W == settings.WindowWidth && GameSettings.WindowSizes[i].H == settings.WindowHeight)
+                            idx = i;
+                    }
+
+                    idx = WrapIndex(idx + direction, GameSettings.WindowSizes.Length);
+                    ClientLog.Write($"[settings] WindowSize {settings.WindowWidth}x{settings.WindowHeight} -> {GameSettings.WindowSizes[idx].W}x{GameSettings.WindowSizes[idx].H} fullscreen={settings.Fullscreen}");
+                    settings.WindowWidth = GameSettings.WindowSizes[idx].W;
+                    settings.WindowHeight = GameSettings.WindowSizes[idx].H;
+                    if (!settings.Fullscreen)
+                    {
+                        window.Size = new Vector2D<int>(settings.WindowWidth, settings.WindowHeight);
+                        ClientLog.Write($"[settings] after window.Size set | {WinSnap()}");
+                    }
+
+                    settings.Save();
+                    break;
+                }
+                case 3:
+                {
+                    int idx = GameSettings.NearestIndex(GameSettings.SensitivitySteps, settings.MouseSensitivity);
+                    idx = WrapIndex(idx + direction, GameSettings.SensitivitySteps.Length);
+                    ClientLog.Write($"[settings] MouseSensitivity {settings.MouseSensitivity} -> {GameSettings.SensitivitySteps[idx]}");
+                    settings.MouseSensitivity = GameSettings.SensitivitySteps[idx];
+                    player.LookSensitivity = (float)settings.MouseSensitivity;
+                    settings.Save();
+                    break;
+                }
+                case 4:
+                {
+                    int idx = GameSettings.NearestIndex(GameSettings.FovSteps, settings.FovDegrees);
+                    idx = WrapIndex(idx + direction, GameSettings.FovSteps.Length);
+                    ClientLog.Write($"[settings] FovDegrees {settings.FovDegrees} -> {GameSettings.FovSteps[idx]}");
+                    settings.FovDegrees = GameSettings.FovSteps[idx];
+                    player.SetFovDegrees(settings.FovDegrees);
+                    settings.Save();
+                    break;
+                }
+            }
+
+            ClientLog.Write($"[settings] ChangeSetting done row={row}: fullscreen={settings.Fullscreen} vsync={settings.VSync} size={settings.WindowWidth}x{settings.WindowHeight} sens={settings.MouseSensitivity} fov={settings.FovDegrees} | {WinSnap()}");
+        }
+
+        void GoMain(string? message = null)
+        {
+            screen = Screen.Main;
+            status = message ?? "";
+            statusIsError = !string.IsNullOrEmpty(message);
+            focusedField = 0;
+            hoverButton = -1;
+            hoverRow = -1;
+            menuFrames = 0;
+            SetMouseCaptured(false);
+        }
+
+        void OpenMultiplayer()
+        {
+            screen = Screen.Multiplayer;
+            status = "";
+            statusIsError = false;
+            focusedField = 0;
+            hoverButton = -1;
+            menuFrames = 0;
+        }
+
+        void OpenSinglePlayer()
+        {
+            screen = Screen.SinglePlayer;
+            status = "";
+            statusIsError = false;
+            hoverButton = -1;
+            menuFrames = 0;
+        }
+
+        void OpenSettings()
+        {
+            screen = Screen.Settings;
+            status = "";
+            statusIsError = false;
+            settingsRow = 0;
+            hoverRow = -1;
+            hoverButton = -1;
+            menuFrames = 0;
+        }
+
         void StopConnections()
         {
+            StopCpu();
+
             if (netClient is not null)
             {
                 netClient.Dispose();
@@ -219,18 +670,26 @@ internal static class Program
             connectTask = null;
         }
 
-        void ReturnToMenu(string? message)
+        void LeaveMatch(Screen target, string? message)
         {
             StopConnections();
             ResetMatchState();
-            screen = Screen.Menu;
+            screen = target;
             selectedPiece = null;
             status = message ?? "";
             statusIsError = !string.IsNullOrEmpty(message);
             focusedField = 0;
             hoverButton = -1;
+            hoverRow = -1;
             menuFrames = 0;
             SetMouseCaptured(false);
+        }
+
+        void StartCpuMatch()
+        {
+            settings.CpuLevel = cpuDifficulty.ToString();
+            settings.Save();
+            StartHosting(dev: false, vsCpu: true);
         }
 
         void BeginConnect(string host, int port)
@@ -265,19 +724,20 @@ internal static class Program
             });
         }
 
-        void StartHosting(bool dev)
+        void StartHosting(bool dev, bool vsCpu = false)
         {
             StopConnections();
             int port;
-            if (dev)
+            if (dev || vsCpu)
             {
+                // Dev previews and single-player pick any free loopback port.
                 port = 0;
             }
             else if (!int.TryParse(portInput, out port) || port <= 0 || port > 65535)
             {
                 status = "ERROR: INVALID PORT";
                 statusIsError = true;
-                screen = Screen.Menu;
+                screen = Screen.Multiplayer;
                 SetMouseCaptured(false);
                 return;
             }
@@ -286,6 +746,10 @@ internal static class Program
             {
                 hostServer = new NetworkServer(port, dev ? 100 : Rules.StartingMinerals) { RequireBothPlayers = !dev };
                 hostServer.Start();
+                connectWasCpu = vsCpu;
+                // The human connects first (White); the CPU joins as Black once we are in.
+                if (vsCpu)
+                    cpuStartPort = hostServer.Port;
                 BeginConnect("127.0.0.1", hostServer.Port);
             }
             catch (Exception ex)
@@ -294,7 +758,7 @@ internal static class Program
                 hostServer = null;
                 status = "ERROR: " + ex.Message.ToUpperInvariant();
                 statusIsError = true;
-                screen = Screen.Menu;
+                screen = vsCpu ? Screen.SinglePlayer : Screen.Multiplayer;
                 SetMouseCaptured(false);
             }
         }
@@ -317,6 +781,7 @@ internal static class Program
             }
 
             StopConnections();
+            connectWasCpu = false;
             BeginConnect(host, port);
         }
 
@@ -336,54 +801,165 @@ internal static class Program
 
         void HandleMenuKey(Key key)
         {
-            if (key == Key.Escape)
+            if (screen == Screen.Main)
             {
-                window.Close();
+                if (key == Key.Escape)
+                {
+                    window.Close();
+                    return;
+                }
+
+                if (key == Key.Up || key == Key.W)
+                {
+                    mainSelected = WrapIndex(mainSelected - 1, 3);
+                    return;
+                }
+
+                if (key == Key.Down || key == Key.S)
+                {
+                    mainSelected = WrapIndex(mainSelected + 1, 3);
+                    return;
+                }
+
+                if (key == Key.Enter || key == Key.KeypadEnter || key == Key.Space)
+                {
+                    if (mainSelected == 0)
+                        OpenMultiplayer();
+                    else if (mainSelected == 1)
+                        OpenSinglePlayer();
+                    else
+                        OpenSettings();
+                }
+
                 return;
             }
 
-            if (key == Key.Tab)
+            if (screen == Screen.Multiplayer)
             {
-                focusedField = 1 - focusedField;
-                return;
-            }
+                if (key == Key.Escape)
+                {
+                    GoMain();
+                    return;
+                }
 
-            if (key == Key.Backspace)
-            {
-                if (focusedField == 0 && hostInput.Length > 0)
-                    hostInput = hostInput[..^1];
-                else if (focusedField == 1 && portInput.Length > 0)
-                    portInput = portInput[..^1];
-                return;
-            }
+                if (key == Key.Tab)
+                {
+                    focusedField = 1 - focusedField;
+                    return;
+                }
 
-            if (key == Key.Enter || key == Key.KeypadEnter)
-            {
-                StartJoining();
-                return;
-            }
+                if (key == Key.Backspace)
+                {
+                    if (focusedField == 0 && hostInput.Length > 0)
+                        hostInput = hostInput[..^1];
+                    else if (focusedField == 1 && portInput.Length > 0)
+                        portInput = portInput[..^1];
+                    return;
+                }
 
-            if (key == Key.F1)
-            {
-                StartHosting(false);
-                return;
-            }
+                if (key == Key.Enter || key == Key.KeypadEnter)
+                {
+                    StartJoining();
+                    return;
+                }
 
-            int code = (int)key;
-            if (code >= (int)Key.Number0 && code <= (int)Key.Number9)
-            {
-                AppendMenuChar((char)('0' + (code - (int)Key.Number0)));
-                return;
-            }
+                if (key == Key.F1)
+                {
+                    StartHosting(dev: false);
+                    return;
+                }
 
-            if (focusedField == 0)
-            {
-                if (code >= (int)Key.A && code <= (int)Key.Z)
+                int code = (int)key;
+                if (focusedField == 1)
+                {
+                    if (code >= (int)Key.Number0 && code <= (int)Key.Number9)
+                        AppendMenuChar((char)('0' + (code - (int)Key.Number0)));
+                    return;
+                }
+
+                if (code >= (int)Key.Number0 && code <= (int)Key.Number9)
+                    AppendMenuChar((char)('0' + (code - (int)Key.Number0)));
+                else if (code >= (int)Key.A && code <= (int)Key.Z)
                     AppendMenuChar((char)('a' + (code - (int)Key.A)));
                 else if (key == Key.Period)
                     AppendMenuChar('.');
                 else if (key == Key.Minus)
                     AppendMenuChar('-');
+                return;
+            }
+
+            if (screen == Screen.SinglePlayer)
+            {
+                if (key == Key.Escape)
+                {
+                    GoMain();
+                    return;
+                }
+
+                if (key == Key.Left || key == Key.A)
+                {
+                    CycleCpuDifficulty(-1);
+                    return;
+                }
+
+                if (key == Key.Right || key == Key.D)
+                {
+                    CycleCpuDifficulty(1);
+                    return;
+                }
+
+                if (key == Key.Number1)
+                {
+                    SetCpuDifficulty(BotDifficulty.Easy);
+                    return;
+                }
+
+                if (key == Key.Number2)
+                {
+                    SetCpuDifficulty(BotDifficulty.Normal);
+                    return;
+                }
+
+                if (key == Key.Number3)
+                {
+                    SetCpuDifficulty(BotDifficulty.Hard);
+                    return;
+                }
+
+                if (key == Key.Enter || key == Key.KeypadEnter || key == Key.Space)
+                    StartCpuMatch();
+                return;
+            }
+
+            if (screen == Screen.Settings)
+            {
+                if (key == Key.Escape)
+                {
+                    GoMain();
+                    return;
+                }
+
+                if (key == Key.Up || key == Key.W)
+                {
+                    settingsRow = WrapIndex(settingsRow - 1, MenuLayout.SettingsRowCount);
+                    return;
+                }
+
+                if (key == Key.Down || key == Key.S)
+                {
+                    settingsRow = WrapIndex(settingsRow + 1, MenuLayout.SettingsRowCount);
+                    return;
+                }
+
+                if (key == Key.Left || key == Key.A)
+                {
+                    ChangeSetting(settingsRow, -1);
+                    return;
+                }
+
+                if (key == Key.Right || key == Key.D || key == Key.Enter || key == Key.KeypadEnter || key == Key.Space)
+                    ChangeSetting(settingsRow, 1);
+                return;
             }
         }
 
@@ -542,17 +1118,80 @@ internal static class Program
 
         window.Load += () =>
         {
+            ClientLog.Write($"[window] event Load START | {WinSnap()}");
+            LogMonitors("load");
             renderer.Initialize(window);
+            ClientLog.Write($"[window] renderer initialized | {WinSnap()}");
 
             input = window.CreateInput();
             keyboard = input.Keyboards.Count > 0 ? input.Keyboards[0] : null;
             mouse = input.Mice.Count > 0 ? input.Mice[0] : null;
+            ClientLog.Write($"[input] devices keyboards={input.Keyboards.Count} mice={input.Mice.Count} keyboard={(keyboard is null ? "none" : "ok")} mouse={(mouse is null ? "none" : "ok")}");
+
+            if (settings.Fullscreen)
+            {
+                ClientLog.Write("[fullscreen] startup: settings.Fullscreen=true -> applying initial fullscreen");
+                ApplyFullscreen();
+            }
+            else
+            {
+                ClientLog.Write($"[fullscreen] startup: settings.Fullscreen=false, staying windowed | {WinSnap()}");
+            }
+
+            // Window event logging; each event also enables per-frame logging for a short burst.
+            window.Move += pos =>
+            {
+                logFramesRemaining = Math.Max(logFramesRemaining, 30);
+                ClientLog.Write($"[window] event Move pos={pos.X},{pos.Y} | {WinSnap()}");
+            };
+            window.Resize += size =>
+            {
+                logFramesRemaining = Math.Max(logFramesRemaining, 30);
+                ClientLog.Write($"[window] event Resize size={size.X}x{size.Y} | {WinSnap()}");
+            };
+            window.FramebufferResize += size =>
+            {
+                logFramesRemaining = Math.Max(logFramesRemaining, 30);
+                ClientLog.Write($"[window] event FramebufferResize fb={size.X}x{size.Y} | {WinSnap()}");
+            };
+            window.StateChanged += state =>
+            {
+                logFramesRemaining = Math.Max(logFramesRemaining, 30);
+                ClientLog.Write($"[window] event StateChanged state={state} | {WinSnap()}");
+            };
+            window.FocusChanged += focused =>
+            {
+                logFramesRemaining = Math.Max(logFramesRemaining, 30);
+                ClientLog.Write($"[window] event FocusChanged focused={focused} | {WinSnap()}");
+            };
 
             if (keyboard is not null)
             {
                 keyboard.KeyDown += (_, key, _) =>
                 {
-                    if (screen == Screen.Menu)
+                    if (key == Key.F11)
+                    {
+                        // OS key auto-repeat keeps sending KeyDown every ~30 ms while F11 is held,
+                        // and the KeyUp of a press that switches window mode is not reliably
+                        // delivered. So decide purely from the real-time gap between KeyDown
+                        // events: a gap under 0.6 s belongs to the same press (auto-repeat or a
+                        // duplicate event from the window mode switch); a longer gap is a new
+                        // press. (Do not use window.Time here: it stalls across a transition.)
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        double gap = lastF11DownTicks == 0
+                            ? double.MaxValue
+                            : (nowTicks - lastF11DownTicks) / (double)Stopwatch.Frequency;
+                        lastF11DownTicks = nowTicks;
+                        ClientLog.Write($"[input] KeyDown F11 gap={gap:0.000}s ({(gap >= 0.6 ? "=> toggle" : "=> IGNORED by 0.6s gap rule")}) | {WinSnap()}");
+                        if (gap >= 0.6)
+                            ToggleFullscreen();
+                        ClientLog.Write($"[input] KeyDown F11 handler done | {WinSnap()}");
+                        return;
+                    }
+
+                    ClientLog.Write($"[input] KeyDown {key} screen={screen} | {WinSnap()}");
+
+                    if (IsMenuScreen(screen))
                     {
                         HandleMenuKey(key);
                         return;
@@ -564,7 +1203,7 @@ internal static class Program
                     if (key == Key.Escape)
                     {
                         if (winner is not null)
-                            ReturnToMenu(null);
+                            LeaveMatch(Screen.Main, null);
                         else
                             SetMouseCaptured(!mouseCaptured);
                         return;
@@ -572,7 +1211,7 @@ internal static class Program
 
                     if (winner is not null && (key == Key.Enter || key == Key.KeypadEnter))
                     {
-                        ReturnToMenu(null);
+                        LeaveMatch(Screen.Main, null);
                         return;
                     }
 
@@ -588,6 +1227,11 @@ internal static class Program
 
                     if (slot is not null)
                         selectedSlot = slot.Value;
+                };
+
+                keyboard.KeyUp += (_, key, _) =>
+                {
+                    ClientLog.Write($"[input] KeyUp {key} screen={screen} | {WinSnap()}");
                 };
             }
 
@@ -612,22 +1256,112 @@ internal static class Program
 
                 mouse.MouseDown += (_, button) =>
                 {
-                    if (screen == Screen.Menu)
+                    if (IsMenuScreen(screen))
                     {
                         if (button != MouseButton.Left)
                             return;
 
                         Vector2 p = ToFramebuffer(mouse);
                         var fb = window.FramebufferSize;
-                        var layout = MenuLayoutInfo.Compute(fb.X, fb.Y);
-                        if (layout.HostButton.Contains(p.X, p.Y))
-                            StartHosting(false);
-                        else if (layout.JoinButton.Contains(p.X, p.Y))
-                            StartJoining();
-                        else if (layout.HostField.Contains(p.X, p.Y))
-                            focusedField = 0;
-                        else if (layout.PortField.Contains(p.X, p.Y))
-                            focusedField = 1;
+                        switch (screen)
+                        {
+                            case Screen.Main:
+                            {
+                                var l = MenuLayout.MainMenu(fb.X, fb.Y);
+                                if (l.Multiplayer.Contains(p.X, p.Y))
+                                {
+                                    mainSelected = 0;
+                                    OpenMultiplayer();
+                                }
+                                else if (l.SinglePlayer.Contains(p.X, p.Y))
+                                {
+                                    mainSelected = 1;
+                                    OpenSinglePlayer();
+                                }
+                                else if (l.Settings.Contains(p.X, p.Y))
+                                {
+                                    mainSelected = 2;
+                                    OpenSettings();
+                                }
+
+                                break;
+                            }
+                            case Screen.Multiplayer:
+                            {
+                                var l = MenuLayout.Multiplayer(fb.X, fb.Y);
+                                if (l.Back.Contains(p.X, p.Y))
+                                {
+                                    GoMain();
+                                }
+                                else if (l.IpField.Contains(p.X, p.Y))
+                                {
+                                    focusedField = 0;
+                                    status = "";
+                                }
+                                else if (l.PortField.Contains(p.X, p.Y))
+                                {
+                                    focusedField = 1;
+                                    status = "";
+                                }
+                                else if (l.HostButton.Contains(p.X, p.Y))
+                                {
+                                    StartHosting(dev: false);
+                                }
+                                else if (l.JoinButton.Contains(p.X, p.Y))
+                                {
+                                    StartJoining();
+                                }
+
+                                break;
+                            }
+                            case Screen.SinglePlayer:
+                            {
+                                var l = MenuLayout.SinglePlayer(fb.X, fb.Y);
+                                if (l.Back.Contains(p.X, p.Y))
+                                {
+                                    GoMain();
+                                }
+                                else if (l.Start.Contains(p.X, p.Y))
+                                {
+                                    StartCpuMatch();
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < 3; i++)
+                                    {
+                                        if (l.Levels[i].Contains(p.X, p.Y))
+                                        {
+                                            SetCpuDifficulty((BotDifficulty)i);
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                break;
+                            }
+                            case Screen.Settings:
+                            {
+                                var l = MenuLayout.Settings(fb.X, fb.Y);
+                                if (l.Back.Contains(p.X, p.Y) || l.BackToMenu.Contains(p.X, p.Y))
+                                {
+                                    GoMain();
+                                    break;
+                                }
+
+                                for (int i = 0; i < l.Rows.Length; i++)
+                                {
+                                    if (l.Rows[i].Contains(p.X, p.Y))
+                                    {
+                                        settingsRow = i;
+                                        ChangeSetting(i, 1);
+                                        break;
+                                    }
+                                }
+
+                                break;
+                            }
+                        }
+
                         return;
                     }
 
@@ -641,8 +1375,8 @@ internal static class Program
                         {
                             Vector2 p = ToFramebuffer(mouse);
                             var fb = window.FramebufferSize;
-                            if (MenuLayoutInfo.StatsBackButton(fb.X, fb.Y).Contains(p.X, p.Y))
-                                ReturnToMenu(null);
+                            if (MenuLayout.StatsBackButton(fb.X, fb.Y).Contains(p.X, p.Y))
+                                LeaveMatch(Screen.Main, null);
                         }
 
                         return;
@@ -698,6 +1432,10 @@ internal static class Program
             {
                 StartHosting(dev: false);
             }
+            else if (cpuRequested)
+            {
+                StartHosting(dev: false, vsCpu: true);
+            }
             else
             {
                 SetMouseCaptured(false);
@@ -706,21 +1444,114 @@ internal static class Program
 
         window.Render += delta =>
         {
+            long frameStart = Stopwatch.GetTimestamp();
+            frameNumber++;
+            double realGapMs = renderLastFrameTicks == 0
+                ? 0
+                : (frameStart - renderLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
+            double silkDeltaMs = delta * 1000.0;
+            renderLastFrameTicks = frameStart;
+
+            if (heartbeatStartTicks == 0)
+            {
+                heartbeatStartTicks = frameStart;
+                heartbeatFrames = 0;
+                heartbeatMaxGapMs = 0;
+            }
+
+            heartbeatFrames++;
+            if (realGapMs > heartbeatMaxGapMs)
+                heartbeatMaxGapMs = realGapMs;
+            double heartbeatElapsedMs = (frameStart - heartbeatStartTicks) * 1000.0 / Stopwatch.Frequency;
+            if (heartbeatElapsedMs >= 1000.0)
+            {
+                ClientLog.Write($"[heartbeat] frames={heartbeatFrames} elapsedMs={heartbeatElapsedMs:0} avgMs={heartbeatElapsedMs / Math.Max(1, heartbeatFrames):0.0} maxGapMs={heartbeatMaxGapMs:0.0} | {WinSnap()}");
+                heartbeatStartTicks = frameStart;
+                heartbeatFrames = 0;
+                heartbeatMaxGapMs = 0;
+            }
+
+            bool logFrame = logFramesRemaining > 0;
+            if (logFrame)
+                logFramesRemaining--;
+            if (logFrame || realGapMs > 250.0)
+                ClientLog.Write($"[frame] #{frameNumber} realGapMs={realGapMs:0.0} silkDeltaMs={silkDeltaMs:0.0}{(logFrame ? "" : " STALL")} | {WinSnap()}");
+            long phaseLog = Stopwatch.GetTimestamp();
+
             double dt = Math.Min(delta, 0.1);
             float fdt = (float)dt;
             var fb = window.FramebufferSize;
+            long phaseFb = Stopwatch.GetTimestamp();
             if (fb.X <= 0 || fb.Y <= 0)
                 return;
 
-            // ----- Menu -----
-            if (screen == Screen.Menu)
+            // ----- Menu screens -----
+            if (IsMenuScreen(screen))
             {
                 particles.Update(fdt);
+                long phaseParticles = Stopwatch.GetTimestamp();
                 Vector2 mp = mouse is not null ? ToFramebuffer(mouse) : default;
-                var layout = MenuLayoutInfo.Compute(fb.X, fb.Y);
-                hoverButton = layout.HostButton.Contains(mp.X, mp.Y) ? 0 : (layout.JoinButton.Contains(mp.X, mp.Y) ? 1 : -1);
-                renderer.RenderMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
-                    focusedField, hoverButton, status, statusIsError);
+                long phaseMouse = Stopwatch.GetTimestamp();
+                renderer.LogThisFrame = logFrame;
+                switch (screen)
+                {
+                    case Screen.Main:
+                    {
+                        var l = MenuLayout.MainMenu(fb.X, fb.Y);
+                        int hover = l.Multiplayer.Contains(mp.X, mp.Y) ? 0
+                            : l.SinglePlayer.Contains(mp.X, mp.Y) ? 1
+                            : l.Settings.Contains(mp.X, mp.Y) ? 2
+                            : -1;
+                        hoverButton = hover;
+                        renderer.RenderMainMenu(window, hover, mainSelected, status, statusIsError);
+                        break;
+                    }
+                    case Screen.Multiplayer:
+                    {
+                        var l = MenuLayout.Multiplayer(fb.X, fb.Y);
+                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0
+                            : l.HostButton.Contains(mp.X, mp.Y) ? 1
+                            : l.JoinButton.Contains(mp.X, mp.Y) ? 2
+                            : -1;
+                        hoverButton = hover;
+                        renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
+                            focusedField, hover, status, statusIsError);
+                        break;
+                    }
+                    case Screen.SinglePlayer:
+                    {
+                        var l = MenuLayout.SinglePlayer(fb.X, fb.Y);
+                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.Start.Contains(mp.X, mp.Y) ? 1 : -1;
+                        int hl = -1;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            if (l.Levels[i].Contains(mp.X, mp.Y))
+                                hl = i;
+                        }
+
+                        hoverButton = hover;
+                        renderer.RenderSinglePlayerMenu(window, (int)cpuDifficulty, hl, hover, status, statusIsError);
+                        break;
+                    }
+                    case Screen.Settings:
+                    {
+                        var l = MenuLayout.Settings(fb.X, fb.Y);
+                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.BackToMenu.Contains(mp.X, mp.Y) ? 1 : -1;
+                        int hr = -1;
+                        for (int i = 0; i < l.Rows.Length; i++)
+                        {
+                            if (l.Rows[i].Contains(mp.X, mp.Y))
+                                hr = i;
+                        }
+
+                        hoverButton = hover;
+                        hoverRow = hr;
+                        renderer.RenderSettingsMenu(window, settings.Fullscreen, settings.VSync,
+                            settings.WindowWidth, settings.WindowHeight, settings.MouseSensitivity, settings.FovDegrees,
+                            settingsRow, hr, hover, status, statusIsError);
+                        break;
+                    }
+                }
 
                 if (menuShot && shotPath is not null)
                 {
@@ -732,6 +1563,14 @@ internal static class Program
                     }
                 }
 
+                if (logFrame || realGapMs > 250.0)
+                {
+                    long phaseDone = Stopwatch.GetTimestamp();
+                    double handlerMs = (phaseDone - frameStart) * 1000.0 / Stopwatch.Frequency;
+                    double Phase(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
+                    ClientLog.Write($"[frame] #{frameNumber} renderHandlerDoneMs={handlerMs:0.0} phases: log={Phase(frameStart, phaseLog):0.0} fbRead={Phase(phaseLog, phaseFb):0.0} particles={Phase(phaseFb, phaseParticles):0.0} mouse={Phase(phaseParticles, phaseMouse):0.0} menuPrep+renderCall={Phase(phaseMouse, phaseDone):0.0} | {WinSnap()}");
+                }
+
                 return;
             }
 
@@ -739,7 +1578,8 @@ internal static class Program
             if (screen == Screen.Connecting)
             {
                 particles.Update(fdt);
-                renderer.RenderMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
+                renderer.LogThisFrame = logFrame;
+                renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
                     focusedField, -1, status, statusIsError);
 
                 if (connectTask is not null && connectTask.IsCompleted)
@@ -748,8 +1588,9 @@ internal static class Program
                     connectTask = null;
                     if (c is null)
                     {
+                        bool wasCpu = connectWasCpu;
                         StopConnections();
-                        screen = Screen.Menu;
+                        screen = wasCpu ? Screen.SinglePlayer : Screen.Multiplayer;
                         status = "ERROR: CONNECTION FAILED - " + (connectError.Length > 0 ? connectError.ToUpperInvariant() : "UNKNOWN");
                         statusIsError = true;
                         hoverButton = -1;
@@ -763,6 +1604,13 @@ internal static class Program
                         selectedPiece = null;
                         buyFlashTimer = 0f;
                         SetMouseCaptured(true);
+
+                        if (cpuStartPort > 0)
+                        {
+                            int port = cpuStartPort;
+                            cpuStartPort = -1;
+                            StartCpuClient(port);
+                        }
                     }
                 }
 
@@ -779,7 +1627,7 @@ internal static class Program
                 {
                     if (msg.Full == true)
                     {
-                        ReturnToMenu("ERROR: SERVER IS FULL");
+                        LeaveMatch(Screen.Multiplayer, "ERROR: SERVER IS FULL");
                         return;
                     }
 
@@ -808,7 +1656,7 @@ internal static class Program
 
             if (netClient.Disconnected)
             {
-                ReturnToMenu("DISCONNECTED FROM SERVER");
+                LeaveMatch(Screen.Multiplayer, "DISCONNECTED FROM SERVER");
                 return;
             }
 
@@ -827,7 +1675,7 @@ internal static class Program
                     SetMouseCaptured(false);
 
                 Vector2 mousePos = mouse is not null ? ToFramebuffer(mouse) : default;
-                backHovered = MenuLayoutInfo.StatsBackButton(fb.X, fb.Y).Contains(mousePos.X, mousePos.Y);
+                backHovered = MenuLayout.StatsBackButton(fb.X, fb.Y).Contains(mousePos.X, mousePos.Y);
                 renderer.RenderStats(window, myTeam, winner.Value, matchSeconds, lastStats, backHovered);
 
                 if (shotPath is not null)
@@ -915,6 +1763,7 @@ internal static class Program
                     particles.Update(0.03f);
             }
 
+            renderer.LogThisFrame = logFrame;
             renderer.Render(
                 window,
                 viewWorld,
@@ -932,7 +1781,8 @@ internal static class Program
                 particles.Particles,
                 banner,
                 bannerColor,
-                haveTeam ? $"YOU: {teamName}" : null);
+                haveTeam ? $"YOU: {teamName}" : null,
+                player.FovY);
 
             // Dev screenshot: capture once the networked state has settled.
             if (shotPath is not null)
@@ -952,6 +1802,7 @@ internal static class Program
 
         window.Closing += () =>
         {
+            ClientLog.Write($"[window] event Closing | {WinSnap()}");
             StopConnections();
             input?.Dispose();
             renderer.Dispose();

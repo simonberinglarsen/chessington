@@ -1,5 +1,7 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Chessington.Bot.Host/Chessington.Bot.Host.csproj" />
+    <Project Path="src/Chessington.Bot/Chessington.Bot.csproj" />
     <Project Path="src/Chessington.Client/Chessington.Client.csproj" />
     <Project Path="src/Chessington.Core/Chessington.Core.csproj" />
     <Project Path="src/Chessington.Server.Host/Chessington.Server.Host.csproj" />

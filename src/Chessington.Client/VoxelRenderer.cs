@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Chessington.Core;
@@ -25,6 +27,7 @@ internal sealed class VoxelRenderer : IDisposable
     private uint _blockTexture;
     private uint _fontTexture;
     private uint _iconTexture;
+    private uint _logoTexture;
     private int _uViewProj;
     private int _uAtlas;
     private int _uTint;
@@ -53,15 +56,28 @@ internal sealed class VoxelRenderer : IDisposable
     private readonly List<float> _hudVerts = new();
     private readonly List<HudBatch> _hudBatches = new();
 
-    private readonly record struct HudBatch(Vector4 Tint, int First, int Count, bool UseIcons);
+    private readonly record struct HudBatch(Vector4 Tint, int First, int Count, bool UseIcons, bool UseLogo = false);
 
     private float _fbW = 1f;
     private float _fbH = 1f;
+
+    /// <summary>When true, the next overlay frame logs fine-grained CPU/GL substep timings.</summary>
+    public bool LogThisFrame { get; set; }
 
     public void Initialize(IWindow window)
     {
         var gl = GL.GetApi(window);
         _gl = gl;
+        ClientLog.Write($"[gl] vendor='{GlString(gl, StringName.Vendor)}' renderer='{GlString(gl, StringName.Renderer)}' version='{GlString(gl, StringName.Version)}' shadingLanguage='{GlString(gl, StringName.ShadingLanguageVersion)}'");
+
+        try
+        {
+            ClientLog.Write($"[gl] maxTextureSize={gl.GetInteger(GetPName.MaxTextureSize)} maxViewportDims=({gl.GetInteger(GetPName.MaxViewportDims, 0)},{gl.GetInteger(GetPName.MaxViewportDims, 1)})");
+        }
+        catch (Exception ex)
+        {
+            ClientLog.Write($"[gl] info query failed: {ex.GetType().Name}: {ex.Message}");
+        }
 
         _program = CreateProgram(gl);
         _uViewProj = gl.GetUniformLocation(_program, "uViewProj");
@@ -78,6 +94,7 @@ internal sealed class VoxelRenderer : IDisposable
         _blockTexture = CreateTexture(gl, TextureAtlas.Build(), TextureAtlas.Width, TextureAtlas.Height);
         _fontTexture = CreateTexture(gl, PixelFont.BuildTexture(), PixelFont.Width, PixelFont.Height);
         _iconTexture = CreateTexture(gl, HudPieceIcons.BuildAtlas(), HudPieceIcons.AtlasWidth, HudPieceIcons.AtlasHeight, linear: true);
+        _logoTexture = CreateTexture(gl, GameLogo.Build(), GameLogo.Width, GameLogo.Height);
 
         CreateShadowResources(gl);
         _shadowProgram = CreateProgram(gl, ShadowVertexShaderSource, ShadowFragmentShaderSource);
@@ -106,6 +123,7 @@ internal sealed class VoxelRenderer : IDisposable
             return;
 
         _gl?.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+        ClientLog.Write($"[renderer] SetViewport {size.X}x{size.Y}");
     }
 
     public void Render(
@@ -125,7 +143,8 @@ internal sealed class VoxelRenderer : IDisposable
         IReadOnlyList<Particle>? particles = null,
         string? banner = null,
         Vector4? bannerColor = null,
-        string? teamLabel = null)
+        string? teamLabel = null,
+        float fovY = PlayerController.DefaultFovYDegrees * MathF.PI / 180f)
     {
         if (_gl is null)
             return;
@@ -135,12 +154,14 @@ internal sealed class VoxelRenderer : IDisposable
         if (size.X <= 0 || size.Y <= 0)
             return;
 
+        long tStartFrame = Stopwatch.GetTimestamp();
+
         _fbW = size.X;
         _fbH = size.Y;
 
         Vector3 forward = Vector3.Normalize(viewDirection);
         Matrix4x4 view = Matrix4x4.CreateLookAt(eye, eye + forward, Vector3.UnitY);
-        Matrix4x4 projection = Matrix4x4.CreatePerspectiveFieldOfView(PlayerController.FovY, _fbW / _fbH, 0.05f, 120f);
+        Matrix4x4 projection = Matrix4x4.CreatePerspectiveFieldOfView(fovY, _fbW / _fbH, 0.05f, 120f);
         Matrix4x4 viewProjection = view * projection;
 
         // Directional sun matching the shader's lightDir, framed around the whole floor.
@@ -154,7 +175,9 @@ internal sealed class VoxelRenderer : IDisposable
         BuildHighlights(world, selectedPiece, hover, hoverValidTarget);
         BuildHud(minerals, selectedSlot, selectedPiece, mouseCaptured, flashSlot, flashSuccess, flashAmount, _fbW, _fbH,
             banner, bannerColor ?? new Vector4(1f, 0.90f, 0.45f, 1f), teamLabel);
+        long tBuild = Stopwatch.GetTimestamp();
         UploadList(gl, _blockVbo, _worldVerts);
+        long tUploadWorld = Stopwatch.GetTimestamp();
 
         // ----- Shadow depth pass (sun's point of view) -----
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, _shadowFbo);
@@ -195,6 +218,7 @@ internal sealed class VoxelRenderer : IDisposable
 
         gl.BindVertexArray(_blockVao);
         gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_worldVertexCount);
+        long tMain = Stopwatch.GetTimestamp();
 
         // ----- Highlight boxes (unlit tinted bars) -----
         gl.Uniform1(_uEmissive, 1f);
@@ -209,9 +233,12 @@ internal sealed class VoxelRenderer : IDisposable
             gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(verts.Count / FloatsPerVertex));
         }
 
+        long tHighlights = Stopwatch.GetTimestamp();
+
         // ----- Particles (mining chips, extraction / capture bursts) -----
         if (particles is { Count: > 0 })
             RenderParticles(gl, particles, viewProjection, forward);
+        long tParticles = Stopwatch.GetTimestamp();
 
         // ----- HUD pass -----
         if (_hudVerts.Count > 0)
@@ -249,6 +276,14 @@ internal sealed class VoxelRenderer : IDisposable
         }
 
         gl.BindVertexArray(0);
+
+        long tEndFrame = Stopwatch.GetTimestamp();
+        double frameMs = (tEndFrame - tStartFrame) * 1000.0 / Stopwatch.Frequency;
+        if (LogThisFrame || frameMs > 50.0)
+        {
+            double F(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
+            ClientLog.Write($"[render] WorldFrame total={frameMs:0.0}ms build={F(tStartFrame, tBuild):0.0} uploadWorld={F(tBuild, tUploadWorld):0.0} shadow+main={F(tUploadWorld, tMain):0.0} highlights={F(tMain, tHighlights):0.0} particles={F(tHighlights, tParticles):0.0} hud={F(tParticles, tEndFrame):0.0} worldVerts={_worldVertexCount} hudVerts={_hudVerts.Count / FloatsPerVertex} fb={size.X}x{size.Y}");
+        }
     }
 
     // ------------------------------------------------------------------ world mesh
@@ -1635,80 +1670,69 @@ internal sealed class VoxelRenderer : IDisposable
         }
     }
 
-    // ------------------------------------------------------------------ menu
+    // ------------------------------------------------------------------ menus
 
-    public void RenderMenu(IWindow window, string host, string port, int focusedField, int hoverButton, string status, bool statusIsError)
+    private bool BeginOverlay(IWindow window, out float w, out float h, out float s, out int baseScale, out int small)
     {
+        w = h = s = 0f;
+        baseScale = small = 0;
         if (_gl is null)
-            return;
+            return false;
 
-        GL gl = _gl;
         var size = window.FramebufferSize;
         if (size.X <= 0 || size.Y <= 0)
-            return;
+            return false;
 
         _fbW = size.X;
         _fbH = size.Y;
-        float w = _fbW;
-        float h = _fbH;
-        float s = h / 800f;
+        w = _fbW;
+        h = _fbH;
+        s = h / 800f;
 
         _hudVerts.Clear();
         _hudBatches.Clear();
 
-        int baseScale = Math.Max(2, (int)(h / 260f));
-        int small = Math.Max(2, baseScale - 1);
+        baseScale = Math.Max(2, (int)(h / 260f));
+        small = Math.Max(2, baseScale - 1);
 
         // Backdrop + centre panel with accent bars.
         AddHudSolidRect(0, 0, w, h, new Vector4(0.055f, 0.075f, 0.115f, 1f));
         AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.085f, 0.11f, 0.165f, 1f));
         AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.06f + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
         AddHudSolidRect(w * 0.5f - 360f * s, h * 0.94f - 3f * s, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
+        return true;
+    }
 
-        // Title + subtitle.
-        string title = "CHESSINGTON";
-        int titleScale = baseScale * 2;
-        float titleW = MeasureText(title, titleScale);
-        AddHudText(title, (w - titleW) * 0.5f, h * 0.10f, titleScale, new Vector4(0.95f, 0.97f, 1f, 1f), shadow: true);
-        string subtitle = "MULTIPLAYER";
-        float subW = MeasureText(subtitle, baseScale);
-        AddHudText(subtitle, (w - subW) * 0.5f, h * 0.10f + 5f * titleScale + 18f * s, baseScale, new Vector4(0.55f, 0.80f, 1f, 1f), shadow: true);
-
-        var layout = MenuLayoutInfo.Compute(w, h);
-
-        // Editable host / port fields.
-        AddHudText("SERVER HOST", layout.HostField.X + 4f, layout.HostField.Y - 5f * small - 8f * s, small,
-            new Vector4(0.72f, 0.82f, 0.95f, 1f), shadow: false);
-        AddHudText("PORT", layout.PortField.X + 4f, layout.PortField.Y - 5f * small - 8f * s, small,
-            new Vector4(0.72f, 0.82f, 0.95f, 1f), shadow: false);
-        DrawMenuField(layout.HostField, host, focusedField == 0, baseScale, s);
-        DrawMenuField(layout.PortField, port, focusedField == 1, baseScale, s);
-
-        // Buttons.
-        DrawMenuButton(layout.HostButton, "HOST GAME", hoverButton == 0,
-            new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
-        DrawMenuButton(layout.JoinButton, "JOIN GAME", hoverButton == 1,
-            new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
-
-        // Status message.
-        if (!string.IsNullOrEmpty(status))
+    private static string GlString(GL gl, StringName name)
+    {
+        try
         {
-            Vector4 color = statusIsError ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.86f, 0.45f, 1f);
-            float sw = MeasureText(status, small);
-            AddHudText(status, (w - sw) * 0.5f, h * 0.70f, small, color, shadow: true);
+            return gl.GetStringS(name) ?? "<null>";
         }
+        catch (Exception ex)
+        {
+            return $"<error {ex.GetType().Name}: {ex.Message}>";
+        }
+    }
 
-        // Footer hints.
-        string hint1 = "TYPE TO EDIT THE FOCUSED FIELD  TAB SWITCH FIELD  BACKSPACE DELETE";
-        string hint2 = "CLICK A BUTTON  F1 HOST  ENTER JOIN  ESC QUIT";
-        float h1w = MeasureText(hint1, small);
-        float h2w = MeasureText(hint2, small);
-        AddHudText(hint1, (w - h1w) * 0.5f, h - 72f * s, small, new Vector4(0.75f, 0.78f, 0.85f, 0.95f), shadow: true);
-        AddHudText(hint2, (w - h2w) * 0.5f, h - 42f * s, small, new Vector4(0.75f, 0.78f, 0.85f, 0.95f), shadow: true);
+    /// <summary>Draws the accumulated HUD overlay as a full-screen pass (identity projection, no depth).</summary>
+    private double EndOverlay(IWindow window)
+    {
+        if (_gl is null)
+            return 0;
 
-        // Draw the overlay using the HUD pass (font texture only, identity projection).
+        GL gl = _gl;
+        var size = window.FramebufferSize;
+        if (size.X <= 0 || size.Y <= 0)
+            return 0;
+
+        long t0 = Stopwatch.GetTimestamp();
+        double Ms(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
+
         gl.ClearColor(0.055f, 0.075f, 0.115f, 1f);
         gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        long tClear = Stopwatch.GetTimestamp();
+
         gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
         gl.UseProgram(_program);
         gl.Disable(EnableCap.DepthTest);
@@ -1718,20 +1742,287 @@ internal sealed class VoxelRenderer : IDisposable
         gl.ActiveTexture(TextureUnit.Texture0);
         gl.Uniform1(_uEmissive, 1f);
         SetMatrixUniform(gl, _uViewProj, Matrix4x4.Identity);
+        long tSetup = Stopwatch.GetTimestamp();
 
         UploadList(gl, _hudVbo, _hudVerts);
+        long tUpload = Stopwatch.GetTimestamp();
+
         gl.BindVertexArray(_hudVao);
         gl.BindTexture(TextureTarget.Texture2D, _fontTexture);
+        int bound = 0; // 0 = font, 1 = icons, 2 = logo
+        double drawSumMs = 0;
+        double maxBatchMs = 0;
+        int maxBatchIndex = -1;
+        int batchIndex = 0;
+        int textureSwitches = 0;
         foreach (HudBatch batch in _hudBatches)
         {
+            long b0 = Stopwatch.GetTimestamp();
+            int want = batch.UseLogo ? 2 : (batch.UseIcons ? 1 : 0);
+            if (want != bound)
+            {
+                gl.BindTexture(TextureTarget.Texture2D, want == 2 ? _logoTexture : want == 1 ? _iconTexture : _fontTexture);
+                bound = want;
+                textureSwitches++;
+            }
+
             gl.Uniform4(_uTint, batch.Tint.X, batch.Tint.Y, batch.Tint.Z, batch.Tint.W);
             gl.DrawArrays(PrimitiveType.Triangles, batch.First, (uint)batch.Count);
+            double bms = Ms(b0, Stopwatch.GetTimestamp());
+            drawSumMs += bms;
+            if (bms > maxBatchMs)
+            {
+                maxBatchMs = bms;
+                maxBatchIndex = batchIndex;
+            }
+
+            batchIndex++;
         }
+
+        long tDraws = Stopwatch.GetTimestamp();
 
         gl.BindVertexArray(0);
         gl.Disable(EnableCap.Blend);
         gl.Enable(EnableCap.DepthTest);
         gl.Enable(EnableCap.CullFace);
+        long tRestore = Stopwatch.GetTimestamp();
+
+        double totalMs = Ms(t0, tRestore);
+        if (LogThisFrame || totalMs > 50.0)
+        {
+            // Note: deliberately no glGetError() here - it forces a pipeline sync and blocks for
+            // seconds on a stalled fullscreen frame, which would distort the timings.
+            ClientLog.Write($"[render] EndOverlay total={totalMs:0.0}ms clear={Ms(t0, tClear):0.0} setup={Ms(tClear, tSetup):0.0} upload={Ms(tSetup, tUpload):0.0} draws={Ms(tUpload, tDraws):0.0} (sum={drawSumMs:0.0} max={maxBatchMs:0.0}@#{maxBatchIndex} switches={textureSwitches}) restore={Ms(tDraws, tRestore):0.0} batches={_hudBatches.Count} verts={_hudVerts.Count / FloatsPerVertex} fb={size.X}x{size.Y}");
+        }
+
+        return totalMs;
+    }
+
+    private void DrawOverlayTitle(float w, float y, string title, int titleScale)
+    {
+        float tw = MeasureText(title, titleScale);
+        AddHudText(title, (w - tw) * 0.5f, y, titleScale, new Vector4(0.95f, 0.97f, 1f, 1f), shadow: true);
+    }
+
+    private void DrawOverlayStatus(float w, float y, string status, bool statusIsError, int small)
+    {
+        if (string.IsNullOrEmpty(status))
+            return;
+        Vector4 color = statusIsError ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.86f, 0.45f, 1f);
+        float sw = MeasureText(status, small);
+        AddHudText(status, (w - sw) * 0.5f, y, small, color, shadow: true);
+    }
+
+    private void DrawOverlayHints(float w, float h, float s, string hint1, string hint2, int small)
+    {
+        Vector4 color = new(0.75f, 0.78f, 0.85f, 0.95f);
+        float w1 = MeasureText(hint1, small);
+        AddHudText(hint1, (w - w1) * 0.5f, h - 72f * s, small, color, shadow: true);
+        float w2 = MeasureText(hint2, small);
+        AddHudText(hint2, (w - w2) * 0.5f, h - 42f * s, small, color, shadow: true);
+    }
+
+    private void DrawBackButton(UiRect rect, bool hovered, float s, int small) =>
+        DrawMenuButton(rect, "< BACK", hovered,
+            new Vector4(0.20f, 0.22f, 0.30f, 1f), new Vector4(0.30f, 0.34f, 0.46f, 1f), small, s);
+
+    private void DrawSelectionFrame(UiRect r, float s, Vector4 color)
+    {
+        float o = 4f * s;
+        float t = MathF.Max(2f, 3f * s);
+        AddHudSolidRect(r.X - o, r.Y - o, r.X + r.W + o, r.Y - o + t, color);
+        AddHudSolidRect(r.X - o, r.Y + r.H + o - t, r.X + r.W + o, r.Y + r.H + o, color);
+        AddHudSolidRect(r.X - o, r.Y - o, r.X - o + t, r.Y + r.H + o, color);
+        AddHudSolidRect(r.X + r.W + o - t, r.Y - o, r.X + r.W + o, r.Y + r.H + o, color);
+    }
+
+    /// <summary>Draws the procedural stone-block logo texture (rows stored top-to-bottom).</summary>
+    private void AddHudLogoQuad(float x, float y, float w, float h)
+    {
+        int first = _hudVerts.Count / FloatsPerVertex;
+        AddHudQuad(x, y, x + w, y + h, 0f, 1f, 1f, 0f);
+        int count = _hudVerts.Count / FloatsPerVertex - first;
+        if (count > 0)
+            _hudBatches.Add(new HudBatch(Vector4.One, first, count, false, true));
+    }
+
+    public void RenderMainMenu(IWindow window, int hoverButton, int selectedButton, string status, bool statusIsError)
+    {
+        long tStart = Stopwatch.GetTimestamp();
+        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
+            return;
+        long tAfterBegin = Stopwatch.GetTimestamp();
+
+        // Stone-block logo, centred and snapped to whole pixels.
+        float logoW = MathF.Round(560f * s);
+        float logoH = MathF.Round(logoW * GameLogo.Height / GameLogo.Width);
+        float logoX = MathF.Round((w - logoW) * 0.5f);
+        float logoY = MathF.Round(h * 0.12f);
+        AddHudLogoQuad(logoX, logoY, logoW, logoH);
+
+        var layout = MenuLayout.MainMenu(w, h);
+        bool hl0 = hoverButton == 0 || (hoverButton < 0 && selectedButton == 0);
+        bool hl1 = hoverButton == 1 || (hoverButton < 0 && selectedButton == 1);
+        bool hl2 = hoverButton == 2 || (hoverButton < 0 && selectedButton == 2);
+
+        DrawMenuButton(layout.Multiplayer, "MULTIPLAYER", hl0,
+            new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
+        DrawMenuButton(layout.SinglePlayer, "SINGLE PLAYER", hl1,
+            new Vector4(0.44f, 0.24f, 0.56f, 1f), new Vector4(0.60f, 0.36f, 0.78f, 1f), baseScale, s);
+        DrawMenuButton(layout.Settings, "SETTINGS", hl2,
+            new Vector4(0.20f, 0.42f, 0.38f, 1f), new Vector4(0.28f, 0.58f, 0.52f, 1f), baseScale, s);
+
+        DrawOverlayStatus(w, h * 0.68f, status, statusIsError, small);
+        DrawOverlayHints(w, h, s, "CLICK A BUTTON  OR UP/DOWN + ENTER", "F11 FULLSCREEN   ESC QUIT", small);
+        long tBeforeEnd = Stopwatch.GetTimestamp();
+        double endMs = EndOverlay(window);
+        if (LogThisFrame || endMs > 50.0)
+        {
+            double beginMs = (tAfterBegin - tStart) * 1000.0 / Stopwatch.Frequency;
+            double buildMs = (tBeforeEnd - tAfterBegin) * 1000.0 / Stopwatch.Frequency;
+            ClientLog.Write($"[render] MainMenu beginOverlay={beginMs:0.00}ms cpuBuild={buildMs:0.00}ms endOverlayCall={endMs:0.0}ms batches={_hudBatches.Count} verts={_hudVerts.Count / FloatsPerVertex} fb={_fbW}x{_fbH}");
+        }
+    }
+
+    public void RenderMultiplayerMenu(IWindow window, string ip, string port, int focusedField, int hoverButton, string status, bool statusIsError)
+    {
+        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
+            return;
+
+        DrawOverlayTitle(w, h * 0.115f, "MULTIPLAYER", baseScale * 2);
+        var layout = MenuLayout.Multiplayer(w, h);
+        DrawBackButton(layout.Back, hoverButton == 0, s, small);
+
+        Vector4 labelColor = new(0.72f, 0.82f, 0.95f, 1f);
+        AddHudText("IP", layout.IpField.X + 4f, layout.IpField.Y - 5f * baseScale - 8f * s, baseScale, labelColor, shadow: false);
+        AddHudText("PORT", layout.PortField.X + 4f, layout.PortField.Y - 5f * baseScale - 8f * s, baseScale, labelColor, shadow: false);
+        DrawMenuField(layout.IpField, ip, focusedField == 0, baseScale, s);
+        DrawMenuField(layout.PortField, port, focusedField == 1, baseScale, s);
+
+        DrawMenuButton(layout.HostButton, "HOST", hoverButton == 1,
+            new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
+        DrawMenuButton(layout.JoinButton, "JOIN", hoverButton == 2,
+            new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
+
+        DrawOverlayStatus(w, h * 0.72f, status, statusIsError, small);
+        DrawOverlayHints(w, h, s,
+            "TYPE TO EDIT THE FOCUSED FIELD  TAB SWITCH FIELD  BACKSPACE DELETE",
+            "CLICK A BUTTON  ENTER JOIN  F1 HOST  ESC BACK  F11 FULLSCREEN", small);
+        EndOverlay(window);
+    }
+
+    public void RenderSinglePlayerMenu(IWindow window, int selectedLevel, int hoverLevel, int hoverButton, string status, bool statusIsError)
+    {
+        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
+            return;
+
+        DrawOverlayTitle(w, h * 0.115f, "SINGLE PLAYER", baseScale * 2);
+        var layout = MenuLayout.SinglePlayer(w, h);
+        DrawBackButton(layout.Back, hoverButton == 0, s, small);
+
+        AddHudText("LEVEL", layout.Levels[0].X + 4f, layout.Levels[0].Y - 5f * baseScale - 14f * s, baseScale,
+            new Vector4(0.72f, 0.82f, 0.95f, 1f), shadow: false);
+
+        string[] names = { "EASY", "MEDIUM", "HARD" };
+        for (int i = 0; i < 3; i++)
+        {
+            bool selected = selectedLevel == i;
+            bool hovered = hoverLevel == i;
+            DrawMenuButton(layout.Levels[i], names[i], selected || hovered,
+                new Vector4(0.20f, 0.22f, 0.34f, 1f), new Vector4(0.44f, 0.26f, 0.62f, 1f), baseScale, s);
+            if (selected)
+                DrawSelectionFrame(layout.Levels[i], s, new Vector4(1f, 0.86f, 0.25f, 1f));
+        }
+
+        string info = "YOU: WHITE      CPU: BLACK";
+        float iw = MeasureText(info, baseScale);
+        AddHudText(info, (w - iw) * 0.5f, h * 0.54f, baseScale, new Vector4(0.82f, 0.88f, 0.96f, 1f), shadow: true);
+
+        DrawMenuButton(layout.Start, "START", hoverButton == 1,
+            new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
+
+        DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
+        DrawOverlayHints(w, h, s,
+            "LEFT/RIGHT OR CLICK LEVEL  ENTER START  ESC BACK",
+            "F11 FULLSCREEN", small);
+        EndOverlay(window);
+    }
+
+    public void RenderSettingsMenu(
+        IWindow window,
+        bool fullscreen,
+        bool vsync,
+        int windowW,
+        int windowH,
+        double sensitivity,
+        double fovDegrees,
+        int selectedRow,
+        int hoverRow,
+        int hoverButton,
+        string status,
+        bool statusIsError)
+    {
+        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
+            return;
+
+        DrawOverlayTitle(w, h * 0.115f, "SETTINGS", baseScale * 2);
+        var layout = MenuLayout.Settings(w, h);
+        DrawBackButton(layout.Back, hoverButton == 0, s, small);
+
+        Vector4 accent = new(0.55f, 0.80f, 1f, 1f);
+        AddHudText("DISPLAY", layout.Rows[0].X + 4f * s, layout.Header1Y, baseScale, accent, shadow: false);
+        AddHudText("CONTROLS", layout.Rows[0].X + 4f * s, layout.Header2Y, baseScale, accent, shadow: false);
+
+        string[] labels = { "FULLSCREEN (F11)", "VSYNC", "WINDOW SIZE", "MOUSE SENSITIVITY", "FIELD OF VIEW" };
+        string[] values =
+        {
+            fullscreen ? "[ ON ]" : "[ OFF ]",
+            vsync ? "[ ON ]" : "[ OFF ]",
+            $"< {windowW}X{windowH} >",
+            $"< {sensitivity.ToString("0.00", CultureInfo.InvariantCulture)}X >",
+            $"< {fovDegrees.ToString("0", CultureInfo.InvariantCulture)} DEG >",
+        };
+
+        Vector4 labelColor = new(0.84f, 0.90f, 0.98f, 1f);
+        Vector4 valueColor = new(1f, 0.88f, 0.45f, 1f);
+        Vector4 onColor = new(0.55f, 1f, 0.60f, 1f);
+        Vector4 offColor = new(0.80f, 0.55f, 0.52f, 1f);
+        float labelX = layout.Rows[0].X + 26f * s;
+        float valueRight = layout.Rows[0].X + layout.Rows[0].W - 14f * s;
+
+        for (int i = 0; i < layout.Rows.Length; i++)
+        {
+            UiRect r = layout.Rows[i];
+            bool selected = selectedRow == i;
+            bool hovered = hoverRow == i;
+            if (selected || hovered)
+            {
+                AddHudSolidRect(r.X, r.Y, r.X + r.W, r.Y + r.H,
+                    selected ? new Vector4(0.17f, 0.22f, 0.34f, 0.95f) : new Vector4(0.12f, 0.15f, 0.23f, 0.90f));
+            }
+
+            if (selected)
+                AddHudSolidRect(r.X, r.Y, r.X + 4f * s, r.Y + r.H, new Vector4(1f, 0.86f, 0.25f, 1f));
+
+            float ty = r.Y + (r.H - 5f * baseScale) * 0.5f;
+            if (selected)
+                AddHudText(">", r.X + 8f * s, ty, baseScale, new Vector4(1f, 0.86f, 0.25f, 1f), shadow: false);
+            AddHudText(labels[i], labelX, ty, baseScale, labelColor, shadow: false);
+
+            float vw = MeasureText(values[i], baseScale);
+            bool isOn = i == 0 ? fullscreen : vsync;
+            Vector4 vc = i <= 1 ? (isOn ? onColor : offColor) : valueColor;
+            AddHudText(values[i], valueRight - vw, ty, baseScale, vc, shadow: false);
+        }
+
+        DrawMenuButton(layout.BackToMenu, "BACK TO MENU", hoverButton == 1,
+            new Vector4(0.20f, 0.22f, 0.30f, 1f), new Vector4(0.30f, 0.34f, 0.46f, 1f), baseScale, s);
+
+        DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
+        DrawOverlayHints(w, h, s,
+            "UP/DOWN SELECT  LEFT/RIGHT CHANGE  ENTER TOGGLE  ESC BACK",
+            "F11 TOGGLE FULLSCREEN (WORKS IN GAME TOO)", small);
+        EndOverlay(window);
     }
 
     // ------------------------------------------------------------------ post-match stats screen
@@ -1827,7 +2118,7 @@ internal sealed class VoxelRenderer : IDisposable
         }
 
         // Back button + hint.
-        UiRect backRect = MenuLayoutInfo.StatsBackButton(w, h);
+        UiRect backRect = MenuLayout.StatsBackButton(w, h);
         DrawMenuButton(backRect, "BACK TO MENU", hoverBack,
             new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
         string hint = "CLICK BACK TO MENU OR PRESS ENTER";
@@ -1909,6 +2200,9 @@ internal sealed class VoxelRenderer : IDisposable
 
     private void AddHudText(string text, float x, float y, float scale, Vector4 tint, bool shadow)
     {
+        // Snap text to whole framebuffer pixels so glyph quads never straddle pixel edges.
+        x = MathF.Round(x);
+        y = MathF.Round(y);
         if (shadow)
             AddHudTextRun(text, x + scale, y + scale, scale, new Vector4(0.06f, 0.06f, 0.06f, 0.85f));
 
@@ -2043,17 +2337,59 @@ internal sealed class VoxelRenderer : IDisposable
 
     // ------------------------------------------------------------------ GL helpers
 
+    private sealed class BufferUploadState
+    {
+        public nuint CapacityBytes;
+        public float[]? LastData;
+        public int LastCount;
+        public long UploadCount;
+        public long SkipCount;
+        public long ReallocCount;
+    }
+
+    private readonly Dictionary<uint, BufferUploadState> _bufferStates = new();
+
+    /// <summary>
+    /// Uploads vertex data to a VBO without reallocating its storage every frame. The storage is
+    /// allocated once (and only grown when needed) and updated in place with glBufferSubData;
+    /// identical consecutive contents are skipped entirely. Reallocating via glBufferData every
+    /// frame was measured to block for 2-4 seconds per frame at fullscreen on some drivers.
+    /// </summary>
     private void UploadList(GL gl, uint vbo, List<float> data)
     {
         gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
         if (data.Count == 0)
             return;
 
-        gl.BufferData<float>(
-            BufferTargetARB.ArrayBuffer,
-            (nuint)(data.Count * sizeof(float)),
-            CollectionsMarshal.AsSpan(data),
-            BufferUsageARB.DynamicDraw);
+        if (!_bufferStates.TryGetValue(vbo, out BufferUploadState? state))
+        {
+            state = new BufferUploadState();
+            _bufferStates[vbo] = state;
+        }
+
+        ReadOnlySpan<float> span = CollectionsMarshal.AsSpan(data);
+        if (state.LastData is not null && state.LastCount == data.Count && span.SequenceEqual(state.LastData.AsSpan(0, state.LastCount)))
+        {
+            state.SkipCount++;
+            return;
+        }
+
+        nuint bytes = (nuint)(data.Count * sizeof(float));
+        if (bytes > state.CapacityBytes)
+        {
+            nuint newCapacity = Math.Max(bytes, state.CapacityBytes == 0 ? (nuint)4096 : state.CapacityBytes * 2);
+            gl.BufferData<float>(BufferTargetARB.ArrayBuffer, newCapacity, (ReadOnlySpan<float>)ReadOnlySpan<float>.Empty, BufferUsageARB.DynamicDraw);
+            state.CapacityBytes = newCapacity;
+            state.ReallocCount++;
+        }
+
+        gl.BufferSubData<float>(BufferTargetARB.ArrayBuffer, 0, span);
+
+        if (state.LastData is null || state.LastData.Length < data.Count)
+            state.LastData = new float[data.Count];
+        span.CopyTo(state.LastData);
+        state.LastCount = data.Count;
+        state.UploadCount++;
     }
 
     private static unsafe void SetMatrixUniform(GL gl, int location, Matrix4x4 matrix)
@@ -2174,12 +2510,7 @@ internal sealed class VoxelRenderer : IDisposable
         if (_particleVerts.Count == 0)
             return;
 
-        gl.BindBuffer(BufferTargetARB.ArrayBuffer, _particleVbo);
-        gl.BufferData<float>(
-            BufferTargetARB.ArrayBuffer,
-            (nuint)(_particleVerts.Count * sizeof(float)),
-            CollectionsMarshal.AsSpan(_particleVerts),
-            BufferUsageARB.DynamicDraw);
+        UploadList(gl, _particleVbo, _particleVerts);
 
         gl.UseProgram(_particleProgram);
         SetMatrixUniform(gl, _uParticleViewProj, viewProjection);

@@ -18,7 +18,18 @@ internal sealed class PlayerController
     private const float Gravity = 26f;
     private const float JumpSpeed = 8.0f;          // apex ~1.23 units: clears 1.0-high patches/pawns
     private const float AirStepTolerance = 0.05f;  // airborne: feet must nearly clear a block top to enter it
-    public const float FovY = 70f * MathF.PI / 180f;
+    public const float DefaultFovYDegrees = 70f;
+
+    /// <summary>Vertical field of view in radians (settings-controlled, default 70 degrees).</summary>
+    public float FovY { get; private set; } = DefaultFovYDegrees * MathF.PI / 180f;
+
+    /// <summary>Multiplier applied to the base mouse look speed (settings-controlled).</summary>
+    public float LookSensitivity { get; set; } = 1f;
+
+    public void SetFovDegrees(double degrees)
+    {
+        FovY = Math.Clamp((float)degrees, 60f, 100f) * MathF.PI / 180f;
+    }
 
     public Vector3 Position { get; private set; } = new(7f, 0f, 13.2f); // feet
     public float Yaw { get; private set; } = 0f;
@@ -37,8 +48,9 @@ internal sealed class PlayerController
 
     public void AddLook(float dx, float dy)
     {
-        Yaw += dx * MouseSensitivity;
-        Pitch -= dy * MouseSensitivity;
+        float sensitivity = MouseSensitivity * LookSensitivity;
+        Yaw += dx * sensitivity;
+        Pitch -= dy * sensitivity;
         Pitch = Math.Clamp(Pitch, -1.45f, 1.45f);
     }
 

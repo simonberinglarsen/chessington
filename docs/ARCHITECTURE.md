@@ -68,7 +68,7 @@ Server → client:
 - State machine: `Menu → Connecting → Playing` (plus post-match stats overlay).
 - **Mirror world:** `viewWorld` (`World`) + `viewValidator` (`GameServer` constructed on it) are updated from every snapshot: minerals are zeroed and repopulated, pieces are upserted by `Id` (keeping object identity for selection) and removed if missing. All rendering, raycasting, hover validation (`viewValidator.CanMove`), particles (`TrackWorld`) and mining animation run against the mirror.
 - Input flow: selection is local; commands are sent over `NetworkClient` (`SendMove`, `SendMine`, `SendBuy`). Selection is restricted to your own team. Buy flash is driven by the `bought` event; capture particles by the `captured` event.
-- Menu: `RenderMenu` draws editable `SERVER HOST` / `PORT` fields, `HOST GAME` / `JOIN GAME` buttons with hover, status line and hints; click or keys (`F1`, `Enter`, `Tab`, typing, `Backspace`, `Esc`).
+- Menus: separate screens for **Main** (`RenderMainMenu`: procedural stone-block logo + MULTIPLAYER / SINGLE PLAYER / SETTINGS), **Multiplayer** (`RenderMultiplayerMenu`: IP/PORT fields + HOST / JOIN), **Single Player** (`RenderSinglePlayerMenu`: EASY / MEDIUM / HARD + START) and **Settings** (`RenderSettingsMenu`: fullscreen, VSync, window size, mouse sensitivity, FOV). `MenuLayout` in `Ui.cs` holds the shared geometry. `Esc` goes back one screen, `F11` toggles fullscreen anywhere; settings persist in `settings.json` (`GameSettings.cs`).
 - Waiting/countdown: big centre banner (`WAITING FOR OPPONENT...`, `STARTING IN n`, `GO!`); commands only sent while `CanCommand()` (team + snapshot + not waiting + countdown ≤ 0 + no winner).
 - After win: `RenderStats` overlay (result, match time, table), mouse cursor released, `BACK TO MENU` button / `Enter` / `Esc` returns to the menu and disposes the connection/server.
 - Black player spawns at `(7, 0.8)` with yaw `π` (looking toward the board from Black's side); White at `(7, 13.2)` yaw `0`.
@@ -85,7 +85,7 @@ All geometry is procedural, built on the CPU each frame into a single interleave
 - **Shadow mapping** — directional light (`0.45, 1, 0.35`), 2048² depth texture attached to an FBO, orthographic light projection covering the floor. A depth-only shader renders the world mesh each frame; the main fragment shader samples the shadow map with 3×3 PCF and slope bias (diffuse term shadowed, ambient kept). Highlight/emissive and HUD passes bypass shadows.
 - **Particles** — `ParticleSystem` (client-side): camera-facing quads with per-vertex RGBA, gravity/drag/fade, plus a bright white core quad per particle. Mining chips (32/s per mining pawn), mineral extraction bursts, capture bursts; rendered after highlights with blending and depth-write off.
 - **HUD** — pixel font `PixelFont` (3×5 glyphs rendered into a 64×24 atlas), procedural `HudPieceIcons` (5 × 128px smooth white outlined chess piece icons generated at startup by supersampled polygon rasterization + chamfer distance-transform outline, linear-filtered texture), and HUD batches that can switch between font and icon textures. Layout: controls hint + `YOU: WHITE/BLACK` top, centre banner, bottom 5-slot beveled hotbar (one slot per piece), white selector frame drawn last, gem row (10 gems = 10 minerals each), `MINERALS n` text, reserve bar (fill = minerals/100), hotkey/cost labels, purchase flash.
-- **Menu / Stats screens** — full-screen HUD-pipeline overlays (`RenderMenu`, `RenderStats`), layout shared with mouse hit-testing via `MenuLayoutInfo` in `Ui.cs`.
+- **Menu / Stats screens** — full-screen HUD-pipeline overlays (`RenderMainMenu`, `RenderMultiplayerMenu`, `RenderSinglePlayerMenu`, `RenderSettingsMenu`, `RenderStats`), layout shared with mouse hit-testing via `MenuLayout` in `Ui.cs`. The main-menu logo is a procedural RGBA texture (`GameLogo.cs`, built at startup like the icon atlas and sampled with nearest filtering). The HUD pass can bind the font, piece-icon and logo textures per batch (`HudBatch.UseIcons` / `UseLogo`).
 - **Dev screenshot capture** — `--shot file.bmp` reads back the back buffer (`glReadPixels`) and writes a 24-bit BMP.
 
 ## Dev / test flags
@@ -96,6 +96,7 @@ All geometry is procedural, built on the CPU each frame into a single interleave
 | `--demo` | Dev preview: starts with 100 minerals and buys one of each piece |
 | `--fx` | Preview capture particle bursts |
 | `--menu` | Force the main menu (with `--shot` captures the menu) |
+| `--screen main\|multiplayer\|singleplayer\|settings` | With `--menu`, start on that menu screen (for previews/screenshots) |
 | `--stats` | Preview the post-match stats screen (with `--shot`) |
 | `--cam x z yaw pitch` | Fixed camera pose for previews (disables mouse look while `--shot` is used) |
 | `--host` / `--port n` | Skip the menu, host a real game |

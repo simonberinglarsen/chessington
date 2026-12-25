@@ -78,7 +78,8 @@ public sealed class GameServer
         if (pawn.Team != team || pawn.Kind != PieceKind.Pawn)
             return false;
 
-        if (!BoardGeometry.InFloor(targetX, targetZ) || !World.HasMinerals(targetX, targetZ))
+        // Pieces and pawns never leave the 8x8 board (the outer ring is for the first-person player only).
+        if (!BoardGeometry.InBoard(targetX, targetZ) || !World.HasMinerals(targetX, targetZ))
             return false;
 
         // Never drop a diamond that is already being hauled home.
@@ -109,13 +110,14 @@ public sealed class GameServer
         return true;
     }
 
-    /// <summary>Checks a chess-style destination for a knight, bishop, rook or queen.</summary>
+    /// <summary>Checks a chess-style destination on the 8x8 board for a knight, bishop, rook or queen.</summary>
     public bool CanMove(Team team, Piece piece, int toX, int toZ)
     {
         if (piece.Team != team || piece.IsMoving || !World.Pieces.Contains(piece))
             return false;
 
-        if (!BoardGeometry.InFloor(toX, toZ))
+        // No piece may leave the 8x8 board: the outer grass ring is not a playable square.
+        if (!BoardGeometry.InBoard(toX, toZ))
             return false;
 
         if (piece.X == toX && piece.Z == toZ)
@@ -448,7 +450,8 @@ public sealed class GameServer
     /// </summary>
     private bool IsBlockedForPawn(Piece mover, int x, int z)
     {
-        if (!BoardGeometry.InFloor(x, z))
+        // Pawns are confined to the 8x8 board as well.
+        if (!BoardGeometry.InBoard(x, z))
             return true;
 
         if (World.MineralsAt(x, z) > 0)

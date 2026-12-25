@@ -27,6 +27,8 @@ internal static class PixelFont
         ['?'] = new[] { "##.", "..#", ".#.", "...", ".#." },
         ['['] = new[] { "##.", "#..", "#..", "#..", "##." },
         [']'] = new[] { ".##", "..#", "..#", "..#", ".##" },
+        ['<'] = new[] { "..#", ".#.", "#..", ".#.", "..#" },
+        ['>'] = new[] { "#..", ".#.", "..#", ".#.", "#.." },
 
         ['0'] = new[] { "###", "#.#", "#.#", "#.#", "###" },
         ['1'] = new[] { ".#.", "##.", ".#.", ".#.", "###" },
@@ -100,7 +102,12 @@ internal static class PixelFont
         return data;
     }
 
-    /// <summary>UV rect covering the 3x5 glyph texel centers, or null when the char has no glyph.</summary>
+    /// <summary>
+    /// UV rect covering the full 3x5 glyph texels at exact texel edges, or null when the char has
+    /// no glyph. Nearest sampling then maps every glyph pixel onto an equal scale x scale block;
+    /// the old centre-to-centre rect (ox+0.5 .. ox+2.5, oy+0.5 .. oy+4.5) only spanned 2x4 texels,
+    /// squeezing the outer columns/rows and stretching the middle ones.
+    /// </summary>
     public static (float U0, float V0, float U1, float V1)? GlyphUv(char c)
     {
         int idx = c - 32;
@@ -110,10 +117,10 @@ internal static class PixelFont
         int ox = (idx % Columns) * CellW;
         int oy = (idx / Columns) * CellH;
         return (
-            (ox + 0.5f) / Width,
-            (oy + 0.5f) / Height,
-            (ox + 2.5f) / Width,
-            (oy + 4.5f) / Height);
+            ox / (float)Width,
+            oy / (float)Height,
+            (ox + 3) / (float)Width,
+            (oy + 5) / (float)Height);
     }
 
     public static (float U0, float V0, float U1, float V1) WhiteUv()
