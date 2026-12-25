@@ -29,7 +29,7 @@ internal sealed class GameSettings
     public int WindowHeight { get; set; } = 800;
     public double MouseSensitivity { get; set; } = 1.00;
     public double FovDegrees { get; set; } = 70;
-    public string CpuLevel { get; set; } = "Normal";
+    public string CpuLevel { get; set; } = "Grandmaster";
 
     [JsonIgnore]
     public static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.json");
@@ -87,8 +87,18 @@ internal sealed class GameSettings
 
         MouseSensitivity = SensitivitySteps[NearestIndex(SensitivitySteps, MouseSensitivity)];
         FovDegrees = FovSteps[NearestIndex(FovSteps, FovDegrees)];
-        if (CpuLevel is not ("Easy" or "Normal" or "Hard"))
-            CpuLevel = "Normal";
+        // Accept current level names, abbreviations and the legacy Easy/Normal/Hard strings.
+        CpuLevel = CpuLevel.Trim().ToLowerInvariant() switch
+        {
+            "clubplayer" or "club" => "ClubPlayer",
+            "tournamentplayer" or "tournament" => "TournamentPlayer",
+            "nationalmaster" or "national" or "nm" => "NationalMaster",
+            "fidemaster" or "fide" or "fm" => "FideMaster",
+            "internationalmaster" or "international" or "im" or "easy" or "e" => "InternationalMaster",
+            "grandmaster" or "gm" or "normal" or "n" or "medium" => "Grandmaster",
+            "supergrandmaster" or "sgm" or "hard" or "h" => "SuperGrandmaster",
+            _ => "Grandmaster",
+        };
     }
 
     public static int NearestIndex(double[] steps, double value)

@@ -21,7 +21,7 @@ internal static class Program
     {
         string host = "127.0.0.1";
         int port = 25000;
-        BotDifficulty difficulty = BotDifficulty.Normal;
+        BotDifficulty difficulty = BotDifficulty.Grandmaster;
         Opening? opening = null;
         double? reaction = null;
         double? interval = null;
@@ -140,7 +140,7 @@ internal static class Program
         games = Math.Max(1, games);
 
         BotOptions Make(Opening op, int seed) =>
-            BotOptions.ForDifficulty(BotDifficulty.Normal, seed, op) with
+            BotOptions.ForDifficulty(BotDifficulty.Grandmaster, seed, op) with
             {
                 ReactionDelay = reaction,
                 CommandInterval = interval,
@@ -247,9 +247,14 @@ internal static class Program
 
     private static BotDifficulty ParseDifficulty(string s) => s.ToLowerInvariant() switch
     {
-        "easy" or "e" => BotDifficulty.Easy,
-        "hard" or "h" => BotDifficulty.Hard,
-        _ => BotDifficulty.Normal,
+        "club" or "clubplayer" or "club-player" => BotDifficulty.ClubPlayer,
+        "tournament" or "tournamentplayer" or "tournament-player" => BotDifficulty.TournamentPlayer,
+        "national" or "nationalmaster" or "nm" => BotDifficulty.NationalMaster,
+        "fide" or "fidemaster" or "fm" => BotDifficulty.FideMaster,
+        "international" or "internationalmaster" or "im" or "easy" or "e" => BotDifficulty.InternationalMaster,
+        "grandmaster" or "gm" or "normal" or "n" or "medium" => BotDifficulty.Grandmaster,
+        "supergrandmaster" or "sgm" or "hard" or "h" => BotDifficulty.SuperGrandmaster,
+        _ => BotDifficulty.Grandmaster,
     };
 
     private static Opening ParseOpening(string s) => s.ToLowerInvariant() switch
@@ -269,7 +274,7 @@ internal static class Program
         Console.WriteLine("Chessington bot");
         Console.WriteLine();
         Console.WriteLine("Live bot (joins any server as a normal player):");
-        Console.WriteLine("  Chessington.Bot.Host [--host 127.0.0.1] [--port 25000] [--difficulty easy|normal|hard]");
+        Console.WriteLine("  Chessington.Bot.Host [--host 127.0.0.1] [--port 25000] [--difficulty club|tournament|nm|fm|im|gm|sgm]");
         Console.WriteLine("                      [--opening queen|rook|knight|hole] [--reaction 0.32] [--interval 0.16]");
         Console.WriteLine("                      [--opp-reaction 0.32] [--seed 1] [--debug]");
         Console.WriteLine();

@@ -4,9 +4,13 @@ namespace Chessington.Bot;
 
 public enum BotDifficulty
 {
-    Easy,
-    Normal,
-    Hard,
+    ClubPlayer,
+    TournamentPlayer,
+    NationalMaster,
+    FideMaster,
+    InternationalMaster,
+    Grandmaster,
+    SuperGrandmaster,
 }
 
 /// <summary>The openings the bot can play.</summary>
@@ -82,7 +86,7 @@ public static class Openings
 /// <summary>Tuning for one bot brain. Reaction/command timings are in match seconds.</summary>
 public sealed record BotOptions
 {
-    public BotDifficulty Difficulty { get; init; } = BotDifficulty.Normal;
+    public BotDifficulty Difficulty { get; init; } = BotDifficulty.Grandmaster;
     public Opening Opening { get; init; } = Opening.QueenGreed;
 
     /// <summary>Delay between noticing something and being allowed to act on it.</summary>
@@ -121,9 +125,9 @@ public sealed record BotOptions
         var rng = new Random(seed * 7919 + 17);
         return difficulty switch
         {
-            BotDifficulty.Easy => Opening.QueenGreed,
-            BotDifficulty.Normal => new[] { Opening.QueenGreed, Opening.QueenGreed, Opening.RookRush, Opening.HoleKnight }[rng.Next(4)],
-            _ => Openings.All[rng.Next(Openings.All.Length)],
+            BotDifficulty.Grandmaster => new[] { Opening.QueenGreed, Opening.QueenGreed, Opening.RookRush, Opening.HoleKnight }[rng.Next(4)],
+            BotDifficulty.SuperGrandmaster => Openings.All[rng.Next(Openings.All.Length)],
+            _ => Opening.QueenGreed,
         };
     }
 
@@ -132,21 +136,12 @@ public sealed record BotOptions
         Opening op = opening ?? ChooseOpening(difficulty, seed);
         return difficulty switch
         {
-            BotDifficulty.Easy => new BotOptions
-            {
-                Difficulty = difficulty,
-                Opening = op,
-                ReactionDelay = 0.65,
-                CommandInterval = 0.45,
-                OpponentReactionDelay = 0.45,
-                Adaptive = false,
-                UseGuard = false,
-                UseEscapeModel = false,
-                UseLookahead = false,
-                LockSeconds = 0.12,
-                Seed = seed,
-            },
-            BotDifficulty.Normal => new BotOptions
+            BotDifficulty.ClubPlayer => EasyTier(difficulty, op, seed, reaction: 1.60, interval: 1.40, oppReaction: 0.55, lockSeconds: 0.35),
+            BotDifficulty.TournamentPlayer => EasyTier(difficulty, op, seed, reaction: 1.15, interval: 0.95, oppReaction: 0.50, lockSeconds: 0.25),
+            BotDifficulty.NationalMaster => EasyTier(difficulty, op, seed, reaction: 0.90, interval: 0.72, oppReaction: 0.48, lockSeconds: 0.20),
+            BotDifficulty.FideMaster => EasyTier(difficulty, op, seed, reaction: 0.78, interval: 0.58, oppReaction: 0.46, lockSeconds: 0.16),
+            BotDifficulty.InternationalMaster => EasyTier(difficulty, op, seed, reaction: 0.65, interval: 0.45, oppReaction: 0.45, lockSeconds: 0.12),
+            BotDifficulty.Grandmaster => new BotOptions
             {
                 Difficulty = difficulty,
                 Opening = op,
@@ -176,4 +171,24 @@ public sealed record BotOptions
             },
         };
     }
+
+    /// <summary>
+    /// The five gentler tiers (up to and including the old Easy preset): no lookahead, escape
+    /// model, guard or adaptation, only progressively slower reactions and command pacing.
+    /// </summary>
+    private static BotOptions EasyTier(BotDifficulty difficulty, Opening opening, int seed,
+        double reaction, double interval, double oppReaction, double lockSeconds) => new()
+    {
+        Difficulty = difficulty,
+        Opening = opening,
+        ReactionDelay = reaction,
+        CommandInterval = interval,
+        OpponentReactionDelay = oppReaction,
+        Adaptive = false,
+        UseGuard = false,
+        UseEscapeModel = false,
+        UseLookahead = false,
+        LockSeconds = lockSeconds,
+        Seed = seed,
+    };
 }

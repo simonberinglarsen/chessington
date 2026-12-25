@@ -16,7 +16,7 @@ You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the
 - **Click-to-command RTS controls** — thick white hover boxes, yellow selection box, green/red destination square, 5-slot hotbar with smooth shaded piece icons (scroll wheel / 1–5 to select, right-click to buy)
 - **Look & feel** — real-time shadow mapping (PCF), smooth-shaded polished pieces with specular highlights and rim light, gradient sky with drifting voxel clouds and a cloud sea below, HDR bloom, god rays, vignette and FXAA, shaped particle effects (slide dust, knight-landing rings, debris, shockwave capture bursts, purchase/deposit sparkles, ambient motes), camera shake on captures, mining squash-and-stretch animation, HUD with glowing gem row, reserve bar and stats screen
 - **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen
-- **Single player vs CPU** — **SINGLE PLAYER** → level **EASY / MEDIUM / HARD** → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
+- **Single player vs CPU** — **SINGLE PLAYER** → pick one of seven tiers (**CLUB PLAYER / TOURNAMENT PLAYER / NATIONAL MASTER / FIDE MASTER / INTERNATIONAL MASTER / GRANDMASTER / SUPER GRANDMASTER**) → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The four lowest tiers are gentler than the old Easy (slower reactions, slower command rate, no lookahead); **INTERNATIONAL MASTER** is the old Easy, **GRANDMASTER** (default) the old Normal and **SUPER GRANDMASTER** the old Hard. The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
 - **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity and field of view; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. Every menu page renders the live 3D arena behind it with the camera slowly orbiting the board; the main menu shows a Minecraft-style voxel **CHESSINGTON** logo (3D block letters rendered from above into a 2D texture) above MULTIPLAYER / SINGLE PLAYER / SETTINGS button bars centred over the arena
 - **Offline bot arena** — the same AI brain can self-play matches headless as fast as the CPU allows, to test and tune strategies
 
@@ -70,11 +70,11 @@ dotnet run --project src/Chessington.Client
 ### Menus
 | Input | Action |
 | --- | --- |
-| Main: click a button, or `Up`/`Down` + `Enter` | Open **MULTIPLAYER**, **SINGLE PLAYER** or **SETTINGS** |
+| Main: click a button, or `Up`/`Down` + `Enter` | Open **MULTIPLAYER**, **SINGLE PLAYER**, **SETTINGS** or click **EXIT GAME** to quit |
 | Multiplayer: click a field or `Tab`, type, `Backspace` | Edit **IP** / **PORT** |
 | Multiplayer: `F1` or click **HOST** | Create a multiplayer game on that port (you are White) |
 | Multiplayer: `Enter` or click **JOIN** | Join the game at IP:PORT |
-| Single player: `Left`/`Right` or click a level | Choose **EASY** (Easy), **MEDIUM** (Normal — the default) or **HARD** |
+| Single player: `Left`/`Right`, click the `<` / `>` arrows or press `1`–`7` | Choose **CLUB PLAYER**, **TOURNAMENT PLAYER**, **NATIONAL MASTER (NM)**, **FIDE MASTER (FM)**, **INTERNATIONAL MASTER (IM — old Easy)**, **GRANDMASTER (GM — old Normal, default)** or **SUPER GRANDMASTER (SGM — old Hard)**; the current tier, a description and an EASIER → STRONGER meter are shown |
 | Single player: `Enter` or click **START** | Start a single-player match vs the CPU (you are White, CPU is Black) |
 | Settings: `Up`/`Down` to select, `Left`/`Right`/`Enter` to change | Fullscreen, VSync, Window size, Mouse sensitivity, Field of view |
 | `F11` (any screen, also mid-match) | Toggle borderless fullscreen; the setting is saved |
@@ -137,7 +137,7 @@ dotnet run --project src/Chessington.Client -- --menu --screen settings --shot o
 dotnet run --project src/Chessington.Client -- --stats         # preview the post-match stats screen
 dotnet run --project src/Chessington.Client -- --fx            # preview capture particle bursts
 dotnet run --project src/Chessington.Client -- --host          # create a real game immediately
-dotnet run --project src/Chessington.Client -- --cpu [--cpu-level easy|normal|hard]   # single player vs CPU
+dotnet run --project src/Chessington.Client -- --cpu [--cpu-level club|tournament|nm|fm|im|gm|sgm]   # single player vs CPU (old easy|normal|hard still accepted)
 dotnet run --project src/Chessington.Client -- --connect 127.0.0.1:25000
 dotnet run --project src/Chessington.Client -- --shot out.bmp [--demo|--menu|--stats|--fx] [--cam x z yaw pitch]
 dotnet run --project src/Chessington.Client -- --cpu --profile       # log per-frame render phase timings for FPS checks
@@ -147,7 +147,7 @@ dotnet run --project src/Chessington.Client -- --cpu --profile       # log per-f
 
 ```powershell
 # Join any server as a bot player (e.g. dedicated server on 25000)
-dotnet run --project src/Chessington.Bot.Host -- --port 25000 --opening queen --difficulty normal
+dotnet run --project src/Chessington.Bot.Host -- --port 25000 --opening queen --difficulty gm
 
 # Offline arena: all openings play each other on the real simulation, headless and fast
 dotnet run --project src/Chessington.Bot.Host -c Release -- arena --games 1

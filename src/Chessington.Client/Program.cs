@@ -45,10 +45,17 @@ internal static class Program
 
     private static BotDifficulty ParseCpuLevel(string s) => s.ToLowerInvariant() switch
     {
-        "easy" or "e" => BotDifficulty.Easy,
-        "hard" or "h" => BotDifficulty.Hard,
-        _ => BotDifficulty.Normal,
+        "clubplayer" or "club" => BotDifficulty.ClubPlayer,
+        "tournamentplayer" or "tournament" => BotDifficulty.TournamentPlayer,
+        "nationalmaster" or "national" or "nm" => BotDifficulty.NationalMaster,
+        "fidemaster" or "fide" or "fm" => BotDifficulty.FideMaster,
+        "internationalmaster" or "international" or "im" or "easy" or "e" => BotDifficulty.InternationalMaster,
+        "grandmaster" or "gm" or "normal" or "n" or "medium" => BotDifficulty.Grandmaster,
+        "supergrandmaster" or "sgm" or "hard" or "h" => BotDifficulty.SuperGrandmaster,
+        _ => BotDifficulty.Grandmaster,
     };
+
+    private const int CpuLevelCount = 7;
 
     private static Screen ParseScreenArg(string s) => s.ToLowerInvariant() switch
     {
@@ -295,7 +302,6 @@ internal static class Program
         double menuClock = 0;
         int settingsRow = 0;
         int hoverRow = -1;
-        int hoverLevel = -1;
         int lastHoverPieceId = -1;
         bool lastHoverValidTarget = false;
         bool connectWasCpu = false;
@@ -411,7 +417,6 @@ internal static class Program
             lastDepositAt[0] = lastDepositAt[1] = -10.0;
             lastHoverPieceId = -1;
             lastHoverValidTarget = false;
-            hoverLevel = -1;
         }
 
         void StopCpu()
@@ -450,12 +455,12 @@ internal static class Program
             cpuDifficulty = difficulty;
             settings.CpuLevel = difficulty.ToString();
             settings.Save();
-            audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[Math.Clamp((int)difficulty, 0, 2)]);
+            audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[(int)difficulty % slotPitches.Length]);
         }
 
         void CycleCpuDifficulty(int direction)
         {
-            SetCpuDifficulty((BotDifficulty)WrapIndex((int)cpuDifficulty + direction, 3));
+            SetCpuDifficulty((BotDifficulty)WrapIndex((int)cpuDifficulty + direction, CpuLevelCount));
         }
 
         // Pick a resolution the target monitor actually supports. Prefer the current video mode
@@ -998,15 +1003,15 @@ internal static class Program
 
                 if (key == Key.Up || key == Key.W)
                 {
-                    mainSelected = WrapIndex(mainSelected - 1, 3);
-                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected]);
+                    mainSelected = WrapIndex(mainSelected - 1, 4);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected % slotPitches.Length]);
                     return;
                 }
 
                 if (key == Key.Down || key == Key.S)
                 {
-                    mainSelected = WrapIndex(mainSelected + 1, 3);
-                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected]);
+                    mainSelected = WrapIndex(mainSelected + 1, 4);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected % slotPitches.Length]);
                     return;
                 }
 
@@ -1016,8 +1021,13 @@ internal static class Program
                         OpenMultiplayer();
                     else if (mainSelected == 1)
                         OpenSinglePlayer();
-                    else
+                    else if (mainSelected == 2)
                         OpenSettings();
+                    else
+                    {
+                        audio?.PlayUi(SoundId.UiClick);
+                        window.Close();
+                    }
                 }
 
                 return;
@@ -1108,21 +1118,20 @@ internal static class Program
                     return;
                 }
 
-                if (key == Key.Number1)
+                BotDifficulty? pickedLevel = key switch
                 {
-                    SetCpuDifficulty(BotDifficulty.Easy);
-                    return;
-                }
-
-                if (key == Key.Number2)
+                    Key.Number1 => BotDifficulty.ClubPlayer,
+                    Key.Number2 => BotDifficulty.TournamentPlayer,
+                    Key.Number3 => BotDifficulty.NationalMaster,
+                    Key.Number4 => BotDifficulty.FideMaster,
+                    Key.Number5 => BotDifficulty.InternationalMaster,
+                    Key.Number6 => BotDifficulty.Grandmaster,
+                    Key.Number7 => BotDifficulty.SuperGrandmaster,
+                    _ => null,
+                };
+                if (pickedLevel is BotDifficulty picked)
                 {
-                    SetCpuDifficulty(BotDifficulty.Normal);
-                    return;
-                }
-
-                if (key == Key.Number3)
-                {
-                    SetCpuDifficulty(BotDifficulty.Hard);
+                    SetCpuDifficulty(picked);
                     return;
                 }
 
@@ -1786,6 +1795,11 @@ internal static class Program
                                     mainSelected = 2;
                                     OpenSettings();
                                 }
+                                else if (l.Exit.Contains(p.X, p.Y))
+                                {
+                                    mainSelected = 3;
+                                    window.Close();
+                                }
 
                                 break;
                             }
@@ -1830,16 +1844,13 @@ internal static class Program
                                 {
                                     StartCpuMatch();
                                 }
-                                else
+                                else if (l.Prev.Contains(p.X, p.Y))
                                 {
-                                    for (int i = 0; i < 3; i++)
-                                    {
-                                        if (l.Levels[i].Contains(p.X, p.Y))
-                                        {
-                                            SetCpuDifficulty((BotDifficulty)i);
-                                            break;
-                                        }
-                                    }
+                                    CycleCpuDifficulty(-1);
+                                }
+                                else if (l.Next.Contains(p.X, p.Y))
+                                {
+                                    CycleCpuDifficulty(1);
                                 }
 
                                 break;
@@ -2045,6 +2056,7 @@ internal static class Program
                             ? (l.Multiplayer.Contains(mp.X, mp.Y) ? 0
                                 : l.SinglePlayer.Contains(mp.X, mp.Y) ? 1
                                 : l.Settings.Contains(mp.X, mp.Y) ? 2
+                                : l.Exit.Contains(mp.X, mp.Y) ? 3
                                 : -1)
                             : -1;
                         if (hover >= 0)
@@ -2074,25 +2086,17 @@ internal static class Program
                     case Screen.SinglePlayer:
                     {
                         var l = MenuLayout.SinglePlayer(fb.X, fb.Y);
-                        int hover = -1;
-                        int hl = -1;
-                        if (pointerHover)
-                        {
-                            hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.Start.Contains(mp.X, mp.Y) ? 1 : -1;
-                            for (int i = 0; i < 3; i++)
-                            {
-                                if (l.Levels[i].Contains(mp.X, mp.Y))
-                                    hl = i;
-                            }
-                        }
-
-                        if (hl >= 0 && hl != hoverLevel)
-                            audio?.PlayUi(SoundId.UiHover);
+                        int hover = pointerHover
+                            ? (l.Back.Contains(mp.X, mp.Y) ? 0
+                                : l.Start.Contains(mp.X, mp.Y) ? 1
+                                : l.Prev.Contains(mp.X, mp.Y) ? 2
+                                : l.Next.Contains(mp.X, mp.Y) ? 3
+                                : -1)
+                            : -1;
                         if (hover >= 0 && hover != hoverButton)
                             audio?.PlayUi(SoundId.UiHover);
-                        hoverLevel = hl;
                         hoverButton = hover;
-                        renderer.RenderSinglePlayerMenu(window, (int)cpuDifficulty, hl, hover, status, statusIsError);
+                        renderer.RenderSinglePlayerMenu(window, (int)cpuDifficulty, hover, status, statusIsError);
                         break;
                     }
                     case Screen.Settings:

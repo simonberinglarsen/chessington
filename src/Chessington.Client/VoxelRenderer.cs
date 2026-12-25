@@ -2016,12 +2016,11 @@ internal sealed partial class VoxelRenderer : IDisposable
 
         if (drawBackdrop)
         {
-            // Translucent scrim + centre panel with accent bars so the rotating game scene stays
+            // Translucent scrim + classic beveled centre panel so the rotating game scene stays
             // visible behind every menu page.
             AddHudSolidRect(0, 0, w, h, new Vector4(0.02f, 0.03f, 0.06f, 0.18f));
-            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.045f, 0.06f, 0.095f, 0.78f));
-            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.06f + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
-            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.94f - 3f * s, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
+            AddBevelPanel(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.94f,
+                new Vector4(0.045f, 0.06f, 0.095f, 0.78f), s);
         }
 
         return true;
@@ -2192,14 +2191,13 @@ internal sealed partial class VoxelRenderer : IDisposable
         float panelX0 = layout.Multiplayer.X - pad;
         float panelY0 = layout.Multiplayer.Y - pad;
         float panelX1 = layout.Settings.X + layout.Settings.W + pad;
-        float panelY1 = layout.Settings.Y + layout.Settings.H + pad;
-        AddHudSolidRect(panelX0, panelY0, panelX1, panelY1, new Vector4(0.035f, 0.05f, 0.085f, 0.62f));
-        AddHudSolidRect(panelX0, panelY0, panelX1, panelY0 + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.85f));
-        AddHudSolidRect(panelX0, panelY1 - 3f * s, panelX1, panelY1, new Vector4(0.30f, 0.55f, 0.85f, 0.85f));
+        float panelY1 = layout.Exit.Y + layout.Exit.H + pad;
+        AddBevelPanel(panelX0, panelY0, panelX1, panelY1, new Vector4(0.035f, 0.05f, 0.085f, 0.68f), s);
 
         bool hl0 = hoverButton == 0 || (hoverButton < 0 && selectedButton == 0);
         bool hl1 = hoverButton == 1 || (hoverButton < 0 && selectedButton == 1);
         bool hl2 = hoverButton == 2 || (hoverButton < 0 && selectedButton == 2);
+        bool hl3 = hoverButton == 3 || (hoverButton < 0 && selectedButton == 3);
 
         DrawMenuButton(layout.Multiplayer, "MULTIPLAYER", hl0,
             new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
@@ -2207,8 +2205,10 @@ internal sealed partial class VoxelRenderer : IDisposable
             new Vector4(0.44f, 0.24f, 0.56f, 1f), new Vector4(0.60f, 0.36f, 0.78f, 1f), baseScale, s);
         DrawMenuButton(layout.Settings, "SETTINGS", hl2,
             new Vector4(0.20f, 0.42f, 0.38f, 1f), new Vector4(0.28f, 0.58f, 0.52f, 1f), baseScale, s);
+        DrawMenuButton(layout.Exit, "EXIT GAME", hl3,
+            new Vector4(0.46f, 0.18f, 0.18f, 1f), new Vector4(0.70f, 0.27f, 0.24f, 1f), baseScale, s);
 
-        DrawOverlayStatus(w, h * 0.68f, status, statusIsError, small);
+        DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
         long tBeforeEnd = Stopwatch.GetTimestamp();
         double endMs = EndOverlay(window, clearColor: false);
         if (LogThisFrame || endMs > 50.0)
@@ -2243,7 +2243,7 @@ internal sealed partial class VoxelRenderer : IDisposable
         EndOverlay(window, clearColor: false);
     }
 
-    public void RenderSinglePlayerMenu(IWindow window, int selectedLevel, int hoverLevel, int hoverButton, string status, bool statusIsError)
+    public void RenderSinglePlayerMenu(IWindow window, int selectedLevel, int hoverButton, string status, bool statusIsError)
     {
         if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
             return;
@@ -2252,19 +2252,102 @@ internal sealed partial class VoxelRenderer : IDisposable
         var layout = MenuLayout.SinglePlayer(w, h);
         DrawBackButton(layout.Back, hoverButton == 0, s, small);
 
-        AddHudText("LEVEL", layout.Levels[0].X + 4f, layout.Levels[0].Y - 5f * baseScale - 14f * s, baseScale,
-            new Vector4(0.72f, 0.82f, 0.95f, 1f), shadow: false);
-
-        string[] names = { "EASY", "MEDIUM", "HARD" };
-        for (int i = 0; i < 3; i++)
+        string[] names =
         {
-            bool selected = selectedLevel == i;
-            bool hovered = hoverLevel == i;
-            DrawMenuButton(layout.Levels[i], names[i], selected || hovered,
-                new Vector4(0.20f, 0.22f, 0.34f, 1f), new Vector4(0.44f, 0.26f, 0.62f, 1f), baseScale, s);
-            if (selected)
-                DrawSelectionFrame(layout.Levels[i], s, new Vector4(1f, 0.86f, 0.25f, 1f));
+            "CLUB PLAYER",
+            "TOURNAMENT PLAYER",
+            "NATIONAL MASTER (NM)",
+            "FIDE MASTER (FM)",
+            "INTERNATIONAL MASTER (IM)",
+            "GRANDMASTER (GM)",
+            "SUPER GRANDMASTER (SGM)",
+        };
+        string[] descriptions =
+        {
+            "EASIEST - VERY SLOW AND FORGIVING",
+            "EASY - SLOW REACTIONS AND WEAK TACTICS",
+            "EASY - SLOW BUT STEADY AND SLOPPY",
+            "GENTLE - EASIER THAN INTERNATIONAL MASTER",
+            "MEDIUM - BALANCED PACE AND TACTICS",
+            "HARD - FAST AND ADAPTIVE - THE DEFAULT LEVEL",
+            "STRONGEST LEVEL - FASTEST AND SMARTEST",
+        };
+        // Difficulty heat colours: blue (easiest) -> cyan -> green -> yellow -> orange -> red (strongest).
+        Vector4[] tierColors =
+        {
+            new(0.32f, 0.56f, 0.96f, 1f), // Club Player - blue
+            new(0.26f, 0.74f, 0.92f, 1f), // Tournament Player - cyan
+            new(0.30f, 0.82f, 0.62f, 1f), // National Master - teal-green
+            new(0.46f, 0.84f, 0.38f, 1f), // FIDE Master - green
+            new(0.92f, 0.84f, 0.30f, 1f), // International Master - yellow
+            new(0.96f, 0.60f, 0.24f, 1f), // Grandmaster - orange
+            new(0.94f, 0.28f, 0.26f, 1f), // Super Grandmaster - red
+        };
+
+        int idx = Math.Clamp(selectedLevel, 0, names.Length - 1);
+        float headerY = layout.LevelPlate.Y - 5f * baseScale - 14f * s;
+        AddHudText("LEVEL", layout.LevelPlate.X + 4f, headerY, baseScale, new Vector4(0.72f, 0.82f, 0.95f, 1f), shadow: false);
+        string position = $"LEVEL {idx + 1} OF {names.Length}";
+        float posW = MeasureText(position, small);
+        AddHudText(position, layout.Next.X + layout.Next.W - posW - 4f, headerY + (5f * baseScale - 5f * small), small,
+            new Vector4(0.65f, 0.74f, 0.88f, 1f), shadow: false);
+
+        // < and > arrow buttons flanking the current level name.
+        Vector4 arrowNormal = new(0.20f, 0.24f, 0.34f, 1f);
+        Vector4 arrowHover = new(0.44f, 0.26f, 0.62f, 1f);
+        DrawMenuButton(layout.Prev, "<", hoverButton == 2, arrowNormal, arrowHover, baseScale, s);
+        DrawMenuButton(layout.Next, ">", hoverButton == 3, arrowNormal, arrowHover, baseScale, s);
+
+        // Beveled name plate.
+        AddBevelPanel(layout.LevelPlate.X, layout.LevelPlate.Y,
+            layout.LevelPlate.X + layout.LevelPlate.W, layout.LevelPlate.Y + layout.LevelPlate.H,
+            new Vector4(0.06f, 0.085f, 0.135f, 0.96f), s);
+        string name = names[idx];
+        float nw = MeasureText(name, baseScale);
+        AddHudText(name, layout.LevelPlate.X + (layout.LevelPlate.W - nw) * 0.5f,
+            layout.LevelPlate.Y + (layout.LevelPlate.H - 5f * baseScale) * 0.5f,
+            baseScale, new Vector4(1f, 1f, 1f, 1f), shadow: true);
+
+        // One-line description under the selector.
+        string desc = descriptions[idx];
+        float dw = MeasureText(desc, small);
+        float descY = layout.LevelPlate.Y + layout.LevelPlate.H + 22f * s;
+        Vector4 descTint = Vector4.Lerp(tierColors[idx], new Vector4(1f, 1f, 1f, 1f), 0.55f);
+        AddHudText(desc, (w - dw) * 0.5f, descY, small, new Vector4(descTint.X, descTint.Y, descTint.Z, 1f), shadow: true);
+
+        // Tier meter: 7 segments filled up to the current level, with EASIER / STRONGER labels.
+        float barW = 420f * s;
+        float barH = 10f * s;
+        float barX = w * 0.5f - barW * 0.5f;
+        float barY = descY + 5f * small + 24f * s;
+        float gapPx = 5f * s;
+        float segW = (barW - gapPx * (names.Length - 1)) / names.Length;
+        for (int i = 0; i < names.Length; i++)
+        {
+            float sx = barX + i * (segW + gapPx);
+            bool on = i <= idx;
+            AddHudSolidRect(sx - 1.5f, barY - 1.5f, sx + segW + 1.5f, barY + barH + 1.5f, new Vector4(0.01f, 0.015f, 0.025f, 0.9f));
+            AddHudSolidRect(sx, barY, sx + segW, barY + barH, on ? tierColors[i] : new Vector4(0.13f, 0.15f, 0.20f, 0.95f));
+            AddHudSolidRect(sx, barY, sx + segW, barY + barH * 0.35f,
+                on ? new Vector4(1f, 1f, 1f, 0.30f) : new Vector4(0f, 0f, 0f, 0.30f));
+
+            if (i == idx)
+            {
+                float th = MathF.Max(1.5f, 2f * s);
+                float o = 3f * s;
+                Vector4 frame = new(1f, 0.9f, 0.45f, 0.95f);
+                AddHudSolidRect(sx - o, barY - o, sx + segW + o, barY - o + th, frame);
+                AddHudSolidRect(sx - o, barY + barH + o - th, sx + segW + o, barY + barH + o, frame);
+                AddHudSolidRect(sx - o, barY - o, sx - o + th, barY + barH + o, frame);
+                AddHudSolidRect(sx + segW + o - th, barY - o, sx + segW + o, barY + barH + o, frame);
+            }
         }
+
+        float labelsY = barY + barH + 8f * s;
+        AddHudText("EASIER", barX, labelsY, small, new Vector4(0.62f, 0.82f, 1.0f, 1f), shadow: true);
+        string rightLabel = "STRONGER";
+        float rlW = MeasureText(rightLabel, small);
+        AddHudText(rightLabel, barX + barW - rlW, labelsY, small, new Vector4(1.0f, 0.58f, 0.52f, 1f), shadow: true);
 
         string info = "YOU: WHITE      CPU: BLACK";
         float iw = MeasureText(info, baseScale);
@@ -2375,13 +2458,11 @@ internal sealed partial class VoxelRenderer : IDisposable
         int baseScale = Math.Max(2, (int)(h / 260f));
         int small = Math.Max(2, baseScale - 1);
 
-        // Backdrop + panel.
+        // Backdrop + classic beveled panel.
         AddHudSolidRect(0, 0, w, h, new Vector4(0.055f, 0.075f, 0.115f, 1f));
         float panelHalf = 470f * s;
-        AddHudSolidRect(w * 0.5f - panelHalf, h * 0.05f, w * 0.5f + panelHalf, h * 0.95f, new Vector4(0.085f, 0.11f, 0.165f, 1f));
-        Vector4 accent = winner == myTeam ? new Vector4(0.35f, 0.85f, 0.45f, 0.95f) : new Vector4(0.85f, 0.35f, 0.32f, 0.95f);
-        AddHudSolidRect(w * 0.5f - panelHalf, h * 0.05f, w * 0.5f + panelHalf, h * 0.05f + 3f * s, accent);
-        AddHudSolidRect(w * 0.5f - panelHalf, h * 0.95f - 3f * s, w * 0.5f + panelHalf, h * 0.95f, accent);
+        AddBevelPanel(w * 0.5f - panelHalf, h * 0.05f, w * 0.5f + panelHalf, h * 0.95f,
+            new Vector4(0.085f, 0.11f, 0.165f, 1f), s);
 
         // Title + personal result.
         string title = winner == Team.White ? "WHITE WINS" : "BLACK WINS";
@@ -2496,24 +2577,77 @@ internal sealed partial class VoxelRenderer : IDisposable
         AddHudText(text, centerX - width * 0.5f, y, textScale, tint, shadow: true);
     }
 
+    /// <summary>
+    /// Classic pixel-UI beveled window/panel: dark outer outline, grey raised bevel
+    /// (light top/left, dark bottom/right) and a subtle inner step around the translucent fill.
+    /// </summary>
+    private void AddBevelPanel(float x0, float y0, float x1, float y1, Vector4 fill, float s)
+    {
+        float outline = MathF.Max(1f, MathF.Round(1.5f * s));
+        float bevel = MathF.Max(2f, MathF.Round(3f * s));
+        float inner = MathF.Max(1f, MathF.Round(1.5f * s));
+
+        Vector4 light = new(0.68f, 0.71f, 0.76f, 0.95f);
+        Vector4 mid = new(0.44f, 0.47f, 0.53f, 0.95f);
+        Vector4 dark = new(0.14f, 0.16f, 0.20f, 0.97f);
+        Vector4 innerLight = new(0.56f, 0.59f, 0.65f, 0.85f);
+        Vector4 innerDark = new(0.22f, 0.24f, 0.29f, 0.92f);
+
+        // Dark outer outline.
+        AddHudSolidRect(x0 - outline, y0 - outline, x1 + outline, y1 + outline, new Vector4(0.012f, 0.016f, 0.025f, 0.94f));
+        // Fill.
+        AddHudSolidRect(x0, y0, x1, y1, fill);
+
+        // Outer raised bevel: light top/left, dark bottom/right, grey corners.
+        AddHudSolidRect(x0, y0, x1 - bevel, y0 + bevel, light);
+        AddHudSolidRect(x0, y0, x0 + bevel, y1 - bevel, light);
+        AddHudSolidRect(x1 - bevel, y0 + bevel, x1, y1, dark);
+        AddHudSolidRect(x0 + bevel, y1 - bevel, x1 - bevel, y1, dark);
+        AddHudSolidRect(x1 - bevel, y0, x1, y0 + bevel, mid);
+        AddHudSolidRect(x0, y1 - bevel, x0 + bevel, y1, mid);
+
+        // Inner step for the chunky classic beveled look.
+        float ix0 = x0 + bevel, iy0 = y0 + bevel, ix1 = x1 - bevel, iy1 = y1 - bevel;
+        if (ix1 > ix0 + inner * 2f && iy1 > iy0 + inner * 2f)
+        {
+            AddHudSolidRect(ix0, iy0, ix1 - inner, iy0 + inner, innerLight);
+            AddHudSolidRect(ix0, iy0, ix0 + inner, iy1 - inner, innerLight);
+            AddHudSolidRect(ix1 - inner, iy0 + inner, ix1, iy1, innerDark);
+            AddHudSolidRect(ix0 + inner, iy1 - inner, ix1 - inner, iy1, innerDark);
+            AddHudSolidRect(ix1 - inner, iy0, ix1, iy0 + inner, mid);
+            AddHudSolidRect(ix0, iy1 - inner, ix0 + inner, iy1, mid);
+        }
+    }
+
     private void DrawMenuField(UiRect rect, string value, bool focused, int textScale, float s)
     {
         float border = MathF.Max(2f, 3f * s * (focused ? 1.3f : 0.8f));
-        Vector4 borderColor = focused ? new Vector4(1f, 0.86f, 0.25f, 1f) : new Vector4(0.42f, 0.46f, 0.56f, 1f);
+        Vector4 borderColor = focused ? new Vector4(1f, 0.86f, 0.25f, 1f) : new Vector4(0.52f, 0.55f, 0.62f, 1f);
+        AddHudSolidRect(rect.X - 1.5f, rect.Y - 1.5f, rect.X + rect.W + 1.5f, rect.Y + rect.H + 1.5f, new Vector4(0.012f, 0.016f, 0.025f, 0.94f));
         AddHudSolidRect(rect.X, rect.Y, rect.X + rect.W, rect.Y + rect.H, borderColor);
-        AddHudSolidRect(rect.X + border, rect.Y + border, rect.X + rect.W - border, rect.Y + rect.H - border,
-            new Vector4(0.055f, 0.07f, 0.11f, 1f));
+        float ix0 = rect.X + border, iy0 = rect.Y + border, ix1 = rect.X + rect.W - border, iy1 = rect.Y + rect.H - border;
+        AddHudSolidRect(ix0, iy0, ix1, iy1, new Vector4(0.055f, 0.07f, 0.11f, 1f));
+        float b = MathF.Max(1.5f, MathF.Round(2f * s));
+        // Sunken (recessed) field bevel: dark top/left, lighter grey bottom/right.
+        AddHudSolidRect(ix0, iy0, ix1, iy0 + b, new Vector4(0.02f, 0.025f, 0.04f, 0.95f));
+        AddHudSolidRect(ix0, iy0, ix0 + b, iy1, new Vector4(0.02f, 0.025f, 0.04f, 0.95f));
+        AddHudSolidRect(ix0, iy1 - b, ix1, iy1, new Vector4(0.40f, 0.43f, 0.50f, 0.95f));
+        AddHudSolidRect(ix1 - b, iy0, ix1, iy1, new Vector4(0.40f, 0.43f, 0.50f, 0.95f));
         float textY = rect.Y + (rect.H - 5f * textScale) * 0.5f;
         AddHudText(value, rect.X + 12f * s, textY, textScale, new Vector4(0.95f, 0.97f, 1f, 1f), shadow: false);
     }
 
     private void DrawMenuButton(UiRect rect, string label, bool hovered, Vector4 normal, Vector4 hover, int textScale, float s)
     {
-        AddHudSolidRect(rect.X - 3f, rect.Y - 3f, rect.X + rect.W + 3f, rect.Y + rect.H + 3f, new Vector4(0.03f, 0.04f, 0.06f, 0.95f));
+        float pad = MathF.Max(2f, MathF.Round(3f * s));
+        float hi = MathF.Max(2f, MathF.Round(3f * s));
+        AddHudSolidRect(rect.X - pad, rect.Y - pad, rect.X + rect.W + pad, rect.Y + rect.H + pad, new Vector4(0.03f, 0.04f, 0.06f, 0.95f));
         AddHudSolidRect(rect.X, rect.Y, rect.X + rect.W, rect.Y + rect.H, hovered ? hover : normal);
-        float hi = MathF.Max(2f, 3f * s);
-        AddHudSolidRect(rect.X, rect.Y, rect.X + rect.W, rect.Y + hi, new Vector4(1f, 1f, 1f, 0.28f));
-        AddHudSolidRect(rect.X, rect.Y + rect.H - hi, rect.X + rect.W, rect.Y + rect.H, new Vector4(0f, 0f, 0f, 0.35f));
+        // Classic raised bevel on all four edges: light top/left, dark bottom/right.
+        AddHudSolidRect(rect.X, rect.Y, rect.X + rect.W, rect.Y + hi, new Vector4(1f, 1f, 1f, 0.32f));
+        AddHudSolidRect(rect.X, rect.Y, rect.X + hi, rect.Y + rect.H, new Vector4(1f, 1f, 1f, 0.18f));
+        AddHudSolidRect(rect.X, rect.Y + rect.H - hi, rect.X + rect.W, rect.Y + rect.H, new Vector4(0f, 0f, 0f, 0.40f));
+        AddHudSolidRect(rect.X + rect.W - hi, rect.Y, rect.X + rect.W, rect.Y + rect.H, new Vector4(0f, 0f, 0f, 0.26f));
         float tw = MeasureText(label, textScale);
         float ty = rect.Y + (rect.H - 5f * textScale) * 0.5f;
         AddHudText(label, rect.X + (rect.W - tw) * 0.5f, ty, textScale, new Vector4(1f, 1f, 1f, 1f), shadow: true);

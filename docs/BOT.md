@@ -40,9 +40,13 @@ The bot thinks in milliseconds but acts like a person:
 
 | Difficulty | Reaction | Interval | Opening choice | Lookahead / guard | Adaptation |
 | --- | --- | --- | --- | --- | --- |
-| Easy | 0.65 s | 0.45 s | Queen greed | no | no |
-| Normal | 0.32 s | 0.16 s | Queen / Rook / Hole | yes | yes |
-| Hard | 0.20 s | 0.11 s | any of the four | yes | yes |
+| Club Player | 1.60 s | 1.40 s | Queen greed | no | no |
+| Tournament Player | 1.15 s | 0.95 s | Queen greed | no | no |
+| National Master (NM) | 0.90 s | 0.72 s | Queen greed | no | no |
+| FIDE Master (FM) | 0.78 s | 0.58 s | Queen greed | no | no |
+| International Master (IM) — old Easy | 0.65 s | 0.45 s | Queen greed | no | no |
+| Grandmaster (GM) — old Normal | 0.32 s | 0.16 s | Queen / Rook / Hole | yes | yes |
+| Super Grandmaster (SGM) — old Hard | 0.20 s | 0.11 s | any of the four | yes | yes |
 
 ## Openings (the strategies, encoded)
 
@@ -121,7 +125,7 @@ Results are deterministic per seed and shift with reaction times; re-run the are
 
 ```powershell
 # Live bot, joins 127.0.0.1:25000
-dotnet run --project src/Chessington.Bot.Host -- --opening queen --difficulty normal
+dotnet run --project src/Chessington.Bot.Host -- --opening queen --difficulty gm
 
 # All options
 dotnet run --project src/Chessington.Bot.Host -- --help
@@ -137,5 +141,7 @@ dotnet run --project src/Chessington.Bot.Host -c Release -- arena --reaction 0 -
 ```
 
 Client single-player from source: `dotnet run --project src/Chessington.Client -- --cpu`
-(levels: `--cpu-level easy|normal|hard`; in the menu: **SINGLE PLAYER** → **EASY / MEDIUM / HARD** → **START**;
-MEDIUM maps to the Normal preset).
+(levels: `--cpu-level club|tournament|nm|fm|im|gm|sgm`, legacy `easy|normal|hard` aliases map to IM/GM/SGM;
+in the menu: **SINGLE PLAYER** → pick a tier → **START**. The four tiers below IM are gentler versions of the
+old Easy: same no-lookahead play, progressively slower reaction delays and command intervals. **GM** is the
+default and matches the old Normal preset).

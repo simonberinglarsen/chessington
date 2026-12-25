@@ -10,7 +10,7 @@ internal static class MenuLayout
 {
     public const int SettingsRowCount = 5;
 
-    public static (UiRect Multiplayer, UiRect SinglePlayer, UiRect Settings) MainMenu(float w, float h)
+    public static (UiRect Multiplayer, UiRect SinglePlayer, UiRect Settings, UiRect Exit) MainMenu(float w, float h)
     {
         float s = h / 800f;
         float bw = 420f * s;
@@ -21,7 +21,8 @@ internal static class MenuLayout
         return (
             new UiRect(x, y, bw, bh),
             new UiRect(x, y + bh + gap, bw, bh),
-            new UiRect(x, y + (bh + gap) * 2f, bw, bh));
+            new UiRect(x, y + (bh + gap) * 2f, bw, bh),
+            new UiRect(x, y + (bh + gap) * 3f, bw, bh));
     }
 
     private static UiRect BackButton(float w, float h)
@@ -48,26 +49,27 @@ internal static class MenuLayout
         return (back, ip, port, host, join);
     }
 
-    public static (UiRect Back, UiRect[] Levels, UiRect Start) SinglePlayer(float w, float h)
+    public static (UiRect Back, UiRect Prev, UiRect LevelPlate, UiRect Next, UiRect Start) SinglePlayer(float w, float h)
     {
         float s = h / 800f;
         var back = BackButton(w, h);
-        float bw = 150f * s;
-        float bh = 60f * s;
-        float gap = 15f * s;
-        float total = bw * 3f + gap * 2f;
-        float x = w * 0.5f - total * 0.5f;
-        float y = h * 0.37f;
-        var levels = new[]
-        {
-            new UiRect(x, y, bw, bh),
-            new UiRect(x + bw + gap, y, bw, bh),
-            new UiRect(x + (bw + gap) * 2f, y, bw, bh),
-        };
+
+        // Single tier selector: < [level name] > with description and tier meter drawn below.
+        float arrowW = 58f * s;
+        float bh = 64f * s;
+        float gap = 12f * s;
+        float plateW = 440f * s;
+        float total = arrowW + gap + plateW + gap + arrowW;
+        float x0 = w * 0.5f - total * 0.5f;
+        float y = h * 0.28f;
+        var prev = new UiRect(x0, y, arrowW, bh);
+        var plate = new UiRect(x0 + arrowW + gap, y, plateW, bh);
+        var next = new UiRect(x0 + arrowW + gap + plateW + gap, y, arrowW, bh);
+
         float sw = 300f * s;
         float sh = 64f * s;
-        var start = new UiRect((w - sw) * 0.5f, h * 0.64f, sw, sh);
-        return (back, levels, start);
+        var start = new UiRect((w - sw) * 0.5f, h * 0.63f, sw, sh);
+        return (back, prev, plate, next, start);
     }
 
     public static (UiRect Back, UiRect[] Rows, float Header1Y, float Header2Y, UiRect BackToMenu) Settings(float w, float h)
