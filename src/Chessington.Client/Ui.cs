@@ -17,7 +17,7 @@ internal static class MenuLayout
         float bh = 64f * s;
         float gap = 18f * s;
         float x = (w - bw) * 0.5f;
-        float y = h * 0.33f;
+        float y = h * 0.30f;
         return (
             new UiRect(x, y, bw, bh),
             new UiRect(x, y + bh + gap, bw, bh),

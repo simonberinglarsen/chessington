@@ -4,12 +4,24 @@ using Silk.NET.Input;
 
 namespace Chessington.Client;
 
+internal enum FootstepSurface
+{
+    Stone,
+    Grass,
+    Mineral,
+}
+
 /// <summary>
 /// First-person Minecraft-style player: WASD + mouse look, Space to jump (clears 1-block mineral
 /// patches and pawns), gravity and smooth step-up onto low ledges.
 /// </summary>
 internal sealed class PlayerController
 {
+    public event Action? Jumped;
+    public event Action<float>? Landed;
+    public event Action<FootstepSurface>? Footstepped;
+    public event Action? SteppedUp;
+
     public const float EyeHeight = 1.62f;
     private const float Radius = 0.30f;
     private const float WalkSpeed = 4.3f;
@@ -38,6 +50,8 @@ internal sealed class PlayerController
     private float _verticalVelocity;
     private bool _grounded = true;
     private bool _jumpHeld;
+    private bool _steppingUp;
+    private float _stepAccum;
 
     public Vector3 EyePosition => new(Position.X, Position.Y + EyeHeight, Position.Z);
 
@@ -63,11 +77,15 @@ internal sealed class PlayerController
         _verticalVelocity = 0f;
         _grounded = true;
         _jumpHeld = false;
+        _steppingUp = false;
+        _stepAccum = 0f;
     }
 
     public void Update(double dt, World world, IKeyboard keyboard)
     {
         float step = (float)dt;
+        Vector3 previousPosition = Position;
+        bool sprinting = keyboard.IsKeyPressed(Key.ShiftLeft) || keyboard.IsKeyPressed(Key.ShiftRight);
 
         // Jump on Space press (edge-triggered so holding doesn't auto-bunny-hop).
         bool jumpDown = keyboard.IsKeyPressed(Key.Space);
@@ -75,6 +93,7 @@ internal sealed class PlayerController
         {
             _verticalVelocity = JumpSpeed;
             _grounded = false;
+            Jumped?.Invoke();
         }
         _jumpHeld = jumpDown;
 
@@ -88,7 +107,6 @@ internal sealed class PlayerController
             var right = new Vector3(MathF.Cos(Yaw), 0f, MathF.Sin(Yaw));
             Vector3 wish = Vector3.Normalize(forward * forwardInput + right * strafeInput);
 
-            bool sprinting = keyboard.IsKeyPressed(Key.ShiftLeft) || keyboard.IsKeyPressed(Key.ShiftRight);
             float distance = (sprinting ? SprintSpeed : WalkSpeed) * step;
             float allowStep = _grounded ? Rules.StepUpHeight : AirStepTolerance;
 
@@ -114,21 +132,31 @@ internal sealed class PlayerController
         {
             if (ground > y + 0.001f && ground - y <= Rules.StepUpHeight + 0.001f)
             {
+                if (!_steppingUp)
+                {
+                    _steppingUp = true;
+                    SteppedUp?.Invoke();
+                }
+
                 // Smoothly climb low ledges (partly mined patches).
                 y += (ground - y) * MathF.Min(1f, step * 14f);
                 if (y > ground - 0.002f)
                     y = ground;
                 _verticalVelocity = 0f;
             }
-            else if (ground < y - 0.001f)
-            {
-                // Walked off a ledge: start falling.
-                _grounded = false;
-            }
             else
             {
-                y = ground;
-                _verticalVelocity = 0f;
+                _steppingUp = false;
+                if (ground < y - 0.001f)
+                {
+                    // Walked off a ledge: start falling.
+                    _grounded = false;
+                }
+                else
+                {
+                    y = ground;
+                    _verticalVelocity = 0f;
+                }
             }
         }
 
@@ -139,9 +167,11 @@ internal sealed class PlayerController
 
             if (_verticalVelocity <= 0f && y <= ground)
             {
+                float impactSpeed = -_verticalVelocity;
                 y = ground;
                 _verticalVelocity = 0f;
                 _grounded = true;
+                Landed?.Invoke(impactSpeed);
             }
         }
 
@@ -153,6 +183,37 @@ internal sealed class PlayerController
         }
 
         Position = new Vector3(Position.X, y, Position.Z);
+
+        // Footsteps: every stride of horizontal movement while grounded.
+        if (_grounded)
+        {
+            float dx = Position.X - previousPosition.X;
+            float dz = Position.Z - previousPosition.Z;
+            float moved = MathF.Sqrt(dx * dx + dz * dz);
+            if (moved > 1e-5f)
+            {
+                _stepAccum += moved;
+                float stride = sprinting ? 2.0f : 1.75f;
+                if (_stepAccum >= stride)
+                {
+                    _stepAccum -= stride;
+                    Footstepped?.Invoke(SurfaceAt(world, Position.X, Position.Z));
+                }
+            }
+            else
+            {
+                _stepAccum = 0f;
+            }
+        }
+    }
+
+    private static FootstepSurface SurfaceAt(World world, float px, float pz)
+    {
+        int tx = Math.Clamp((int)MathF.Floor(px), 0, BoardGeometry.FloorSize - 1);
+        int tz = Math.Clamp((int)MathF.Floor(pz), 0, BoardGeometry.FloorSize - 1);
+        if (world.MineralsAt(tx, tz) > 0)
+            return FootstepSurface.Mineral;
+        return BoardGeometry.InBoard(tx, tz) ? FootstepSurface.Stone : FootstepSurface.Grass;
     }
 
     /// <summary>Returns true if moving to (px, pz) would push the player's circle into a too-tall column.</summary>

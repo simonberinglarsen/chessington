@@ -1,6 +1,7 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Numerics;
 using Chessington.Bot;
+using Chessington.Client.Audio;
 using Chessington.Core;
 using Chessington.Server;
 using Chessington.Server.Net;
@@ -79,6 +80,7 @@ internal static class Program
         bool statsDemo = false;
         bool hostRequested = false;
         bool cpuRequested = false;
+        bool profileFrames = false;
         BotDifficulty? cpuDifficultyArg = null;
         string? screenArg = null;
         string? connectArg = null;
@@ -110,6 +112,9 @@ internal static class Program
                     break;
                 case "--cpu":
                     cpuRequested = true;
+                    break;
+                case "--profile":
+                    profileFrames = true;
                     break;
                 case "--cpu-level" when i + 1 < args.Length:
                     cpuDifficultyArg = ParseCpuLevel(args[++i]);
@@ -221,7 +226,26 @@ internal static class Program
         player.SetFovDegrees(settings.FovDegrees);
         var particles = new ParticleSystem();
         var viewWorld = new World();
+        var menuWorld = World.CreateStandard();
         var viewValidator = new GameServer(viewWorld, 0);
+        GameAudio? audio = null;
+
+        player.Jumped += () => audio?.PlayUi(SoundId.Jump);
+        player.Landed += speed => audio?.PlayUi(
+            SoundId.Land,
+            pitch: 1.02f - 0.12f * Math.Clamp(speed / 12f, 0f, 1f),
+            gainScale: 0.7f + 0.45f * Math.Clamp(speed / 9f, 0f, 1.2f));
+        player.SteppedUp += () => audio?.PlayUi(SoundId.FootstepStone, pitch: 1.12f, gainScale: 0.55f);
+        player.Footstepped += surface =>
+        {
+            SoundId id = surface switch
+            {
+                FootstepSurface.Grass => SoundId.FootstepGrass,
+                FootstepSurface.Mineral => SoundId.FootstepMineral,
+                _ => SoundId.FootstepStone,
+            };
+            audio?.PlayUi(id, pitch: 0.94f + Random.Shared.NextSingle() * 0.12f);
+        };
 
         Screen screen = forceMenu && screenArg is not null ? ParseScreenArg(screenArg) : Screen.Main;
         IInputContext? input = null;
@@ -245,6 +269,9 @@ internal static class Program
         double countdown = 0;
         Team? winner = null;
         float goFlashTimer = 0f;
+        float shakeTimer = 0f;
+        float shakeDuration = 0.28f;
+        float shakeAmp = 0f;
         int snapWhiteMinerals = 0;
         int snapBlackMinerals = 0;
         double matchSeconds = 0;
@@ -261,8 +288,16 @@ internal static class Program
         bool statusIsError = false;
         int hoverButton = -1;
         int mainSelected = 0;
+        bool menuPointerActive = false;
+        bool menuMouseInitialized = false;
+        Vector2 lastMenuMouse = default;
+        Screen lastRenderedScreen = screen;
+        double menuClock = 0;
         int settingsRow = 0;
         int hoverRow = -1;
+        int hoverLevel = -1;
+        int lastHoverPieceId = -1;
+        bool lastHoverValidTarget = false;
         bool connectWasCpu = false;
         long lastF11DownTicks = 0;
         Vector2D<int> windowedPosition = default;
@@ -284,6 +319,49 @@ internal static class Program
         float buyFlashTimer = 0f;
         int buyFlashSlot = -1;
         bool buyFlashSuccess = false;
+
+        // Audio / world-event tracking state.
+        float[] slotPitches = { 1.0f, 1.122f, 1.26f, 1.498f, 1.682f };
+        double[] lastDepositAt = { -10.0, -10.0 };
+        int[] depositCombo = { 0, 0 };
+        var recentlyRemoved = new List<(PieceKind Kind, Team Team, int X, int Z, bool WasStepping, int StepDx, int StepDz, bool WasMoving, int MoveToX, int MoveToZ)>();
+        var pendingLandings = new List<(PieceKind Kind, Team Team, int X, int Z)>();
+        var recentCaptures = new List<(int X, int Z, double At)>();
+        var mineralScratch = new int[BoardGeometry.FloorSize, BoardGeometry.FloorSize];
+
+        double NowSeconds() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+        static float PieceSelectPitch(PieceKind kind) => kind switch
+        {
+            PieceKind.Pawn => 1.5f,
+            PieceKind.Knight => 1.26f,
+            PieceKind.Bishop => 1.0f,
+            PieceKind.Rook => 0.84f,
+            PieceKind.Queen => 0.67f,
+            _ => 1.0f,
+        };
+
+        static int SlideVariant(float moveDuration) =>
+            moveDuration <= 0.11f ? 0 : moveDuration <= 0.20f ? 1 : moveDuration <= 0.33f ? 2 : 3;
+
+        static SoundId CaptureSound(PieceKind kind) => kind switch
+        {
+            PieceKind.Knight => SoundId.CaptureKnight,
+            PieceKind.Bishop => SoundId.CaptureBishop,
+            PieceKind.Rook => SoundId.CaptureRook,
+            PieceKind.Queen => SoundId.CaptureQueen,
+            _ => SoundId.CapturePawn,
+        };
+
+        static SoundId BuySound(PieceKind kind) => kind switch
+        {
+            PieceKind.Knight => SoundId.BuyKnight,
+            PieceKind.Bishop => SoundId.BuyBishop,
+            PieceKind.Rook => SoundId.BuyRook,
+            PieceKind.Queen => SoundId.BuyQueen,
+            _ => SoundId.BuyPawn,
+        };
+
 
         void SetMouseCaptured(bool captured)
         {
@@ -315,6 +393,8 @@ internal static class Program
             countdown = 0;
             winner = null;
             goFlashTimer = 0f;
+            shakeTimer = 0f;
+            shakeAmp = 0f;
             snapWhiteMinerals = 0;
             snapBlackMinerals = 0;
             matchSeconds = 0;
@@ -324,6 +404,14 @@ internal static class Program
             fxSpawned = false;
             stableFrames = 0;
             buyFlashTimer = 0f;
+            recentlyRemoved.Clear();
+            pendingLandings.Clear();
+            recentCaptures.Clear();
+            depositCombo[0] = depositCombo[1] = 0;
+            lastDepositAt[0] = lastDepositAt[1] = -10.0;
+            lastHoverPieceId = -1;
+            lastHoverValidTarget = false;
+            hoverLevel = -1;
         }
 
         void StopCpu()
@@ -362,6 +450,7 @@ internal static class Program
             cpuDifficulty = difficulty;
             settings.CpuLevel = difficulty.ToString();
             settings.Save();
+            audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[Math.Clamp((int)difficulty, 0, 2)]);
         }
 
         void CycleCpuDifficulty(int direction)
@@ -590,6 +679,7 @@ internal static class Program
             settings.Fullscreen = !settings.Fullscreen;
             ApplyFullscreen();
             settings.Save();
+            audio?.PlayUi(SoundId.UiSetting, pitch: settings.Fullscreen ? 1.0f : 0.84f);
             double ms = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
             ClientLog.Write($"[fullscreen] ToggleFullscreen FINISHED in {ms:0.0}ms | {WinSnap()}");
         }
@@ -658,6 +748,8 @@ internal static class Program
                 }
             }
 
+            if (row != 0)
+                audio?.PlayUi(SoundId.UiSetting, pitch: direction > 0 ? 1.0f : 0.84f);
             ClientLog.Write($"[settings] ChangeSetting done row={row}: fullscreen={settings.Fullscreen} vsync={settings.VSync} size={settings.WindowWidth}x{settings.WindowHeight} sens={settings.MouseSensitivity} fov={settings.FovDegrees} | {WinSnap()}");
         }
 
@@ -671,6 +763,8 @@ internal static class Program
             hoverRow = -1;
             menuFrames = 0;
             SetMouseCaptured(false);
+            if (string.IsNullOrEmpty(message))
+                audio?.PlayUi(SoundId.UiBack);
         }
 
         void OpenMultiplayer()
@@ -681,6 +775,7 @@ internal static class Program
             focusedField = 0;
             hoverButton = -1;
             menuFrames = 0;
+            audio?.PlayUi(SoundId.UiClick);
         }
 
         void OpenSinglePlayer()
@@ -690,6 +785,7 @@ internal static class Program
             statusIsError = false;
             hoverButton = -1;
             menuFrames = 0;
+            audio?.PlayUi(SoundId.UiClick);
         }
 
         void OpenSettings()
@@ -701,6 +797,7 @@ internal static class Program
             hoverRow = -1;
             hoverButton = -1;
             menuFrames = 0;
+            audio?.PlayUi(SoundId.UiClick);
         }
 
         void StopConnections()
@@ -735,6 +832,7 @@ internal static class Program
             hoverRow = -1;
             menuFrames = 0;
             SetMouseCaptured(false);
+            audio?.PlayUi(string.IsNullOrEmpty(message) ? SoundId.UiBack : SoundId.NetError);
         }
 
         void StartCpuMatch()
@@ -759,6 +857,7 @@ internal static class Program
             hoverButton = -1;
             connectError = "";
             SetMouseCaptured(false);
+            audio?.PlayUi(SoundId.NetConnect);
 
             connectTask = Task.Run(async () =>
             {
@@ -791,6 +890,7 @@ internal static class Program
                 statusIsError = true;
                 screen = Screen.Multiplayer;
                 SetMouseCaptured(false);
+                audio?.PlayUi(SoundId.NetError);
                 return;
             }
 
@@ -812,6 +912,7 @@ internal static class Program
                 statusIsError = true;
                 screen = vsCpu ? Screen.SinglePlayer : Screen.Multiplayer;
                 SetMouseCaptured(false);
+                audio?.PlayUi(SoundId.NetError);
             }
         }
 
@@ -822,6 +923,7 @@ internal static class Program
             {
                 status = "ERROR: ENTER A SERVER HOST";
                 statusIsError = true;
+                audio?.PlayUi(SoundId.NetError);
                 return;
             }
 
@@ -829,6 +931,7 @@ internal static class Program
             {
                 status = "ERROR: INVALID PORT";
                 statusIsError = true;
+                audio?.PlayUi(SoundId.NetError);
                 return;
             }
 
@@ -837,26 +940,58 @@ internal static class Program
             BeginConnect(host, port);
         }
 
+        void RenderMenuBackdrop(double dt)
+        {
+            // Live 3D arena scene behind every menu page: a steady orbit around the board.
+            menuClock += dt;
+            float mt = (float)menuClock;
+            float orbit = 0.38f + mt * 0.22f;
+            const float orbitRadius = 13.4f;
+            Vector3 menuTarget = new(7f, 0.5f, 7f);
+            Vector3 menuEye = new(
+                7f + MathF.Sin(orbit) * orbitRadius,
+                5.9f + MathF.Sin(mt * 0.11f) * 0.30f,
+                7f + MathF.Cos(orbit) * orbitRadius);
+            Vector3 menuDir = Vector3.Normalize(menuTarget - menuEye);
+            renderer.Render(window, menuWorld, menuEye, menuDir, null, default, false, 0, 0, false, -1, false, 0f,
+                particles.Particles, null, null, null, 58f * MathF.PI / 180f, drawHud: false);
+        }
+
         void AppendMenuChar(char c)
         {
+            bool changed = false;
             if (focusedField == 0)
             {
                 if (hostInput.Length < 40)
+                {
                     hostInput += c;
+                    changed = true;
+                }
             }
             else
             {
                 if (portInput.Length < 5)
+                {
                     portInput += c;
+                    changed = true;
+                }
             }
+
+            if (changed)
+                audio?.PlayUi(SoundId.UiType);
         }
 
         void HandleMenuKey(Key key)
         {
+            // Keyboard navigation takes over the highlight until the pointer moves again.
+            if (key is Key.Up or Key.Down or Key.W or Key.S or Key.Left or Key.Right or Key.A or Key.D or Key.Tab)
+                menuPointerActive = false;
+
             if (screen == Screen.Main)
             {
                 if (key == Key.Escape)
                 {
+                    audio?.PlayUi(SoundId.UiBack);
                     window.Close();
                     return;
                 }
@@ -864,12 +999,14 @@ internal static class Program
                 if (key == Key.Up || key == Key.W)
                 {
                     mainSelected = WrapIndex(mainSelected - 1, 3);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected]);
                     return;
                 }
 
                 if (key == Key.Down || key == Key.S)
                 {
                     mainSelected = WrapIndex(mainSelected + 1, 3);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[mainSelected]);
                     return;
                 }
 
@@ -897,15 +1034,26 @@ internal static class Program
                 if (key == Key.Tab)
                 {
                     focusedField = 1 - focusedField;
+                    audio?.PlayUi(SoundId.UiSelect, pitch: focusedField == 0 ? 1.0f : 1.122f);
                     return;
                 }
 
                 if (key == Key.Backspace)
                 {
+                    bool deleted = false;
                     if (focusedField == 0 && hostInput.Length > 0)
+                    {
                         hostInput = hostInput[..^1];
+                        deleted = true;
+                    }
                     else if (focusedField == 1 && portInput.Length > 0)
+                    {
                         portInput = portInput[..^1];
+                        deleted = true;
+                    }
+
+                    if (deleted)
+                        audio?.PlayUi(SoundId.UiType, pitch: 0.7f);
                     return;
                 }
 
@@ -994,12 +1142,14 @@ internal static class Program
                 if (key == Key.Up || key == Key.W)
                 {
                     settingsRow = WrapIndex(settingsRow - 1, MenuLayout.SettingsRowCount);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[Math.Min(settingsRow, 4)]);
                     return;
                 }
 
                 if (key == Key.Down || key == Key.S)
                 {
                     settingsRow = WrapIndex(settingsRow + 1, MenuLayout.SettingsRowCount);
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[Math.Min(settingsRow, 4)]);
                     return;
                 }
 
@@ -1024,25 +1174,43 @@ internal static class Program
 
             WorldHit hit = WorldRaycaster.Raycast(viewWorld, player.EyePosition, player.ViewDirection);
             if (!hit.Hit)
+            {
+                if (selectedPiece is not null)
+                    audio?.PlayUi(SoundId.UiDeny);
                 return;
+            }
 
             // Clicking one of your own pieces selects it (or deselects).
             if (hit.Piece is { } clicked && haveTeam && clicked.Team == myTeam)
             {
-                selectedPiece = ReferenceEquals(selectedPiece, clicked) ? null : clicked;
+                bool deselect = ReferenceEquals(selectedPiece, clicked);
+                selectedPiece = deselect ? null : clicked;
+                SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
+                audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: deselect ? 0.55f : 1f);
                 return;
             }
 
-            if (selectedPiece is null || !CanCommand())
+            if (selectedPiece is null)
                 return;
+
+            if (!CanCommand())
+            {
+                audio?.PlayUi(SoundId.UiDeny);
+                return;
+            }
 
             if (selectedPiece.Kind == PieceKind.Pawn)
             {
                 if (viewWorld.HasMinerals(hit.X, hit.Z))
                 {
                     netClient.SendMine(selectedPiece.Id, hit.X, hit.Z);
+                    audio?.PlayWorld(SoundId.PawnOrder, hit.X + 0.5f, 0.8f, hit.Z + 0.5f);
                     Console.WriteLine($"[order] Pawn #{selectedPiece.Id} -> mine {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
                     selectedPiece = null;
+                }
+                else
+                {
+                    audio?.PlayUi(SoundId.UiDeny);
                 }
 
                 return;
@@ -1054,10 +1222,57 @@ internal static class Program
                 Console.WriteLine($"[move] {selectedPiece.Kind} #{selectedPiece.Id} -> {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
                 selectedPiece = null;
             }
+            else
+            {
+                audio?.PlayUi(SoundId.UiDeny);
+            }
         }
 
         void ApplySnapshot(NetMessage msg)
         {
+            bool firstSnapshot = !haveSnapshot;
+            bool oldWaiting = waiting;
+            double oldCountdown = countdown;
+            Team? oldWinner = winner;
+            int oldWhiteMinerals = snapWhiteMinerals;
+            int oldBlackMinerals = snapBlackMinerals;
+
+            // Minerals: compare old counts with the incoming snapshot to spot mining hits.
+            Array.Clear(mineralScratch);
+            if (msg.Minerals is not null)
+            {
+                foreach (MineralState m in msg.Minerals)
+                {
+                    if (BoardGeometry.InFloor(m.X, m.Z))
+                        mineralScratch[m.X, m.Z] = m.Count;
+                }
+            }
+
+            for (int z = 0; z < BoardGeometry.FloorSize; z++)
+            {
+                for (int x = 0; x < BoardGeometry.FloorSize; x++)
+                {
+                    int oldCount = viewWorld.MineralsAt(x, z);
+                    int newCount = mineralScratch[x, z];
+                    if (newCount >= oldCount)
+                        continue;
+
+                    for (int c = oldCount - 1; c >= newCount; c--)
+                    {
+                        if (c == 0)
+                        {
+                            audio?.PlayWorld(SoundId.MineBreak, x + 0.5f, 0.6f, z + 0.5f);
+                        }
+                        else
+                        {
+                            int stepIndex = Math.Clamp(Rules.MineralsPerPatch - 1 - c, 0, 2);
+                            float jitter = 0.96f + Random.Shared.NextSingle() * 0.08f;
+                            audio?.PlayWorld(SoundId.MineChip, x + 0.5f, Rules.MineralHeight(c), z + 0.5f, pitch: slotPitches[stepIndex] * jitter);
+                        }
+                    }
+                }
+            }
+
             viewWorld.ClearMinerals();
             if (msg.Minerals is not null)
             {
@@ -1086,6 +1301,61 @@ internal static class Program
                         piece = new Piece(ps.Id, ps.Team, ps.Kind, ps.X, ps.Z);
                         viewWorld.AddExistingPiece(piece);
                     }
+                    else
+                    {
+                        // Detect world transitions from the previous snapshot for sound triggers.
+                        PawnState oldState = piece.State;
+                        bool wasStepping = piece.IsStepping;
+                        double oldStepProgress = piece.StepProgress;
+                        int oldX = piece.X;
+                        int oldZ = piece.Z;
+                        bool wasMoving = piece.IsMoving;
+                        int oldMoveToX = piece.MoveToX;
+                        int oldMoveToZ = piece.MoveToZ;
+
+                        if (ps.Kind == PieceKind.Pawn)
+                        {
+                            bool nowStepping = ps.StepDx != 0 || ps.StepDz != 0;
+                            bool newStep = nowStepping && (!wasStepping || ps.StepProgress + 0.25f < oldStepProgress);
+                            if (newStep)
+                            {
+                                float jitter = 0.94f + Random.Shared.NextSingle() * 0.12f;
+                                audio?.PlayWorld(SoundId.PawnStep, oldX + 0.5f + ps.StepDx * 0.35f, 0.35f, oldZ + 0.5f + ps.StepDz * 0.35f, pitch: jitter);
+                            }
+
+                            if (oldState != PawnState.Mining && ps.State == PawnState.Mining)
+                            {
+                                audio?.PlayWorld(SoundId.PawnOrder, ps.TargetX + 0.5f, 0.6f, ps.TargetZ + 0.5f, pitch: 0.85f, gainScale: 0.7f);
+                            }
+                        }
+                        else
+                        {
+                            if (!wasMoving && ps.IsMoving)
+                            {
+                                float sx = ps.MoveFromX + 0.5f;
+                                float sz = ps.MoveFromZ + 0.5f;
+                                switch (ps.Kind)
+                                {
+                                    case PieceKind.Knight:
+                                        audio?.PlayWorld(SoundId.KnightHop, sx, 0.8f, sz);
+                                        break;
+                                    case PieceKind.Bishop:
+                                        audio?.PlayWorld(SoundId.BishopSlide, sx, 0.8f, sz, variant: SlideVariant(ps.MoveDuration));
+                                        break;
+                                    case PieceKind.Rook:
+                                        audio?.PlayWorld(SoundId.RookSlide, sx, 0.8f, sz, variant: SlideVariant(ps.MoveDuration));
+                                        break;
+                                    case PieceKind.Queen:
+                                        audio?.PlayWorld(SoundId.QueenSlide, sx, 0.8f, sz, variant: SlideVariant(ps.MoveDuration));
+                                        break;
+                                }
+                            }
+                            else if (wasMoving && !ps.IsMoving)
+                            {
+                                pendingLandings.Add((ps.Kind, ps.Team, oldMoveToX, oldMoveToZ));
+                            }
+                        }
+                    }
 
                     piece.X = ps.X;
                     piece.Z = ps.Z;
@@ -1111,22 +1381,96 @@ internal static class Program
 
             for (int i = viewWorld.Pieces.Count - 1; i >= 0; i--)
             {
-                if (!incoming.Contains(viewWorld.Pieces[i].Id))
-                    viewWorld.RemovePiece(viewWorld.Pieces[i]);
+                Piece removed = viewWorld.Pieces[i];
+                if (!incoming.Contains(removed.Id))
+                {
+                    recentlyRemoved.Add((removed.Kind, removed.Team, removed.X, removed.Z, removed.IsStepping, removed.StepDx, removed.StepDz, removed.IsMoving, removed.MoveToX, removed.MoveToZ));
+                    viewWorld.RemovePiece(removed);
+                }
             }
 
-            waiting = msg.Waiting ?? false;
+            // Mineral deposits: team mineral counts only ever increase by deliveries.
+            if (!firstSnapshot)
+            {
+                PlayDepositAudio(Team.White, oldWhiteMinerals, msg.WhiteMinerals ?? 0, msg.Pieces);
+                PlayDepositAudio(Team.Black, oldBlackMinerals, msg.BlackMinerals ?? 0, msg.Pieces);
+            }
+
+            // Match phase transitions.
+            bool newWaiting = msg.Waiting ?? false;
             double newCountdown = msg.Countdown ?? 0;
-            if (countdown > 0 && newCountdown <= 0 && msg.Winner is null && !waiting)
+            Team? newWinner = msg.Winner;
+
+            if (newCountdown > 0)
+            {
+                int oldN = (int)Math.Ceiling(oldCountdown);
+                int newN = (int)Math.Ceiling(newCountdown);
+                if (newN != oldN && newN >= 1 && newN <= 3)
+                {
+                    audio?.PlayUi(SoundId.CountdownTick, pitch: newN == 3 ? 1.0f : newN == 2 ? 1.26f : 1.498f);
+                    particles.EmitBoardPulse(7f, 0.05f, 7f, new Vector4(1.4f, 1.25f, 0.66f, 0.8f), 5.5f, 0.7f);
+                }
+            }
+
+            if (oldCountdown > 0 && newCountdown <= 0 && newWinner is null && !newWaiting)
+            {
+                if (goFlashTimer <= 0f)
+                    particles.EmitGoBurst(7f, 0.06f, 7f);
                 goFlashTimer = 0.9f;
+            }
+            if (newWaiting && (!oldWaiting || firstSnapshot) && newWinner is null)
+                audio?.PlayUi(SoundId.WaitChime);
+            if (oldCountdown > 0 && newCountdown <= 0 && newWaiting && newWinner is null)
+                audio?.PlayUi(SoundId.WaitChime, pitch: 0.79f, gainScale: 0.9f);
+            if (newWinner is not null && oldWinner is null)
+                audio?.PlayUi(newWinner == myTeam ? SoundId.Win : SoundId.Lose);
+
+            waiting = newWaiting;
             countdown = newCountdown;
-            winner = msg.Winner;
+            winner = newWinner;
             snapWhiteMinerals = msg.WhiteMinerals ?? 0;
             snapBlackMinerals = msg.BlackMinerals ?? 0;
             matchSeconds = msg.MatchSeconds ?? 0;
             if (msg.Stats is not null)
                 lastStats = msg.Stats;
             haveSnapshot = true;
+        }
+
+        void PlayDepositAudio(Team team, int oldCount, int newCount, List<PieceState>? pieces)
+        {
+            if (newCount <= oldCount)
+                return;
+
+            int teamIndex = team == Team.White ? 0 : 1;
+            int deliveries = Math.Min(newCount - oldCount, 2);
+            for (int k = 0; k < deliveries; k++)
+            {
+                double now = NowSeconds();
+                if (now - lastDepositAt[teamIndex] <= 1.5)
+                    depositCombo[teamIndex] = Math.Min(depositCombo[teamIndex] + 1, slotPitches.Length - 1);
+                else
+                    depositCombo[teamIndex] = 0;
+                lastDepositAt[teamIndex] = now;
+
+                int px = 7;
+                int pz = team == Team.White ? BoardGeometry.BoardMax : BoardGeometry.BoardMin;
+                if (pieces is not null)
+                {
+                    foreach (PieceState q in pieces)
+                    {
+                        if (q.Team == team && q.Kind == PieceKind.Pawn && q.X == q.HomeX && q.Z == q.HomeZ)
+                        {
+                            px = q.X;
+                            pz = q.Z;
+                            break;
+                        }
+                    }
+                }
+
+                audio?.PlayWorld(SoundId.Deposit, px + 0.5f, 0.7f, pz + 0.5f,
+                    pitch: slotPitches[depositCombo[teamIndex]],
+                    gainScale: team == myTeam ? 1f : 0.85f);
+            }
         }
 
         void HandleEvent(NetMessage msg)
@@ -1137,7 +1481,47 @@ internal static class Program
                     if (msg.CapturedTeam is Team ct && msg.X is int cx && msg.Z is int cz)
                     {
                         Console.WriteLine($"[capture] {ct} piece on {BoardGeometry.FloorToSquare(cx, cz)}");
-                        particles.EmitCapture(cx + 0.5f, 0.55f, cz + 0.5f, ct);
+
+                        // The event only carries the victim's team and tile; recover its kind from
+                        // the pieces that the preceding snapshot removed.
+                        PieceKind victim = PieceKind.Pawn;
+                        for (int i = recentlyRemoved.Count - 1; i >= 0; i--)
+                        {
+                            var r = recentlyRemoved[i];
+                            if (r.Team != ct)
+                                continue;
+                            bool occupies = (r.X == cx && r.Z == cz)
+                                || (r.WasStepping && r.X + r.StepDx == cx && r.Z + r.StepDz == cz)
+                                || (r.WasMoving && r.MoveToX == cx && r.MoveToZ == cz);
+                            if (occupies)
+                            {
+                                victim = r.Kind;
+                                recentlyRemoved.RemoveAt(i);
+                                break;
+                            }
+                        }
+
+                        particles.EmitCapture(cx + 0.5f, 0.55f, cz + 0.5f, ct, victim);
+
+                        // Camera shake scales with the value of the captured piece.
+                        shakeDuration = victim switch
+                        {
+                            PieceKind.Queen => 0.42f,
+                            PieceKind.Rook => 0.34f,
+                            PieceKind.Bishop or PieceKind.Knight => 0.30f,
+                            _ => 0.25f,
+                        };
+                        shakeAmp = victim switch
+                        {
+                            PieceKind.Queen => 0.17f,
+                            PieceKind.Rook => 0.11f,
+                            PieceKind.Bishop or PieceKind.Knight => 0.09f,
+                            _ => 0.07f,
+                        };
+                        shakeTimer = shakeDuration;
+
+                        audio?.PlayWorld(CaptureSound(victim), cx + 0.5f, 0.8f, cz + 0.5f);
+                        recentCaptures.Add((cx, cz, NowSeconds()));
                     }
 
                     break;
@@ -1158,14 +1542,71 @@ internal static class Program
                     buyFlashSlot = slot;
                     buyFlashSuccess = ok;
                     buyFlashTimer = BuyFlashDuration;
+                    if (ok)
+                        audio?.PlayUi(BuySound(kind));
+                    else
+                        audio?.PlayUi(SoundId.UiDeny);
                     Console.WriteLine(ok ? $"[buy] {kind}" : $"[buy] {kind} failed");
                     break;
                 }
 
                 case "go":
+                    if (goFlashTimer <= 0f)
+                        particles.EmitGoBurst(7f, 0.06f, 7f);
                     goFlashTimer = 0.9f;
+                    audio?.PlayUi(SoundId.Go);
                     break;
             }
+        }
+
+        void FlushPendingLandings()
+        {
+            if (pendingLandings.Count == 0)
+                return;
+
+            double now = NowSeconds();
+            for (int i = recentCaptures.Count - 1; i >= 0; i--)
+            {
+                if (now - recentCaptures[i].At > 0.6)
+                    recentCaptures.RemoveAt(i);
+            }
+
+            foreach (var landing in pendingLandings)
+            {
+                // A capture at the destination already played its (bigger) impact sound.
+                bool captured = false;
+                foreach (var cap in recentCaptures)
+                {
+                    if (cap.X == landing.X && cap.Z == landing.Z)
+                    {
+                        captured = true;
+                        break;
+                    }
+                }
+
+                if (captured)
+                    continue;
+
+                float wx = landing.X + 0.5f;
+                float wz = landing.Z + 0.5f;
+                switch (landing.Kind)
+                {
+                    case PieceKind.Knight:
+                        audio?.PlayWorld(SoundId.KnightLand, wx, 0.8f, wz);
+                        break;
+                    case PieceKind.Bishop:
+                        audio?.PlayWorld(SoundId.BishopLand, wx, 0.8f, wz);
+                        break;
+                    case PieceKind.Rook:
+                        audio?.PlayWorld(SoundId.RookLand, wx, 0.8f, wz);
+                        break;
+                    case PieceKind.Queen:
+                        audio?.PlayWorld(SoundId.QueenLand, wx, 0.8f, wz);
+                        break;
+                }
+            }
+
+            pendingLandings.Clear();
         }
 
         window.Load += () =>
@@ -1174,6 +1615,7 @@ internal static class Program
             LogMonitors("load");
             renderer.Initialize(window);
             ClientLog.Write($"[window] renderer initialized | {WinSnap()}");
+            audio = GameAudio.TryCreate();
 
             input = window.CreateInput();
             keyboard = input.Keyboards.Count > 0 ? input.Keyboards[0] : null;
@@ -1255,9 +1697,15 @@ internal static class Program
                     if (key == Key.Escape)
                     {
                         if (winner is not null)
+                        {
                             LeaveMatch(Screen.Main, null);
+                        }
                         else
+                        {
                             SetMouseCaptured(!mouseCaptured);
+                            audio?.PlayUi(mouseCaptured ? SoundId.UiClick : SoundId.UiBack);
+                        }
+
                         return;
                     }
 
@@ -1277,8 +1725,11 @@ internal static class Program
                         _ => null,
                     };
 
-                    if (slot is not null)
+                    if (slot is not null && selectedSlot != slot.Value)
+                    {
                         selectedSlot = slot.Value;
+                        audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[selectedSlot]);
+                    }
                 };
 
                 keyboard.KeyUp += (_, key, _) =>
@@ -1349,11 +1800,13 @@ internal static class Program
                                 {
                                     focusedField = 0;
                                     status = "";
+                                    audio?.PlayUi(SoundId.UiClick);
                                 }
                                 else if (l.PortField.Contains(p.X, p.Y))
                                 {
                                     focusedField = 1;
                                     status = "";
+                                    audio?.PlayUi(SoundId.UiClick);
                                 }
                                 else if (l.HostButton.Contains(p.X, p.Y))
                                 {
@@ -1437,6 +1890,7 @@ internal static class Program
                     if (!mouseCaptured)
                     {
                         SetMouseCaptured(true);
+                        audio?.PlayUi(SoundId.UiClick);
                         return;
                     }
 
@@ -1457,6 +1911,7 @@ internal static class Program
 
                     int direction = wheel.Y > 0f ? -1 : 1;
                     selectedSlot = (selectedSlot + direction + HotbarSlots) % HotbarSlots;
+                    audio?.PlayUi(SoundId.UiSelect, pitch: slotPitches[selectedSlot]);
                 };
             }
 
@@ -1553,23 +2008,49 @@ internal static class Program
                 logFramesRemaining = Math.Max(logFramesRemaining, 120);
             }
 
+            if (screen != lastRenderedScreen)
+            {
+                lastRenderedScreen = screen;
+                menuPointerActive = false;
+                menuMouseInitialized = false;
+            }
+
             // ----- Menu screens -----
             if (IsMenuScreen(screen))
             {
                 particles.Update(fdt);
                 long phaseParticles = Stopwatch.GetTimestamp();
                 Vector2 mp = mouse is not null ? ToFramebuffer(mouse) : default;
+                if (!menuMouseInitialized)
+                {
+                    lastMenuMouse = mp;
+                    menuMouseInitialized = true;
+                }
+                else if (mouse is not null && Vector2.DistanceSquared(mp, lastMenuMouse) > 0.25f)
+                {
+                    menuPointerActive = true;
+                }
+
+                lastMenuMouse = mp;
+                bool pointerHover = menuPointerActive;
                 long phaseMouse = Stopwatch.GetTimestamp();
-                renderer.LogThisFrame = logFrame;
+                renderer.LogThisFrame = logFrame || profileFrames;
+                RenderMenuBackdrop(dt);
                 switch (screen)
                 {
                     case Screen.Main:
                     {
                         var l = MenuLayout.MainMenu(fb.X, fb.Y);
-                        int hover = l.Multiplayer.Contains(mp.X, mp.Y) ? 0
-                            : l.SinglePlayer.Contains(mp.X, mp.Y) ? 1
-                            : l.Settings.Contains(mp.X, mp.Y) ? 2
+                        int hover = pointerHover
+                            ? (l.Multiplayer.Contains(mp.X, mp.Y) ? 0
+                                : l.SinglePlayer.Contains(mp.X, mp.Y) ? 1
+                                : l.Settings.Contains(mp.X, mp.Y) ? 2
+                                : -1)
                             : -1;
+                        if (hover >= 0)
+                            mainSelected = hover;
+                        if (hover >= 0 && hover != hoverButton)
+                            audio?.PlayUi(SoundId.UiHover);
                         hoverButton = hover;
                         renderer.RenderMainMenu(window, hover, mainSelected, status, statusIsError);
                         break;
@@ -1577,10 +2058,14 @@ internal static class Program
                     case Screen.Multiplayer:
                     {
                         var l = MenuLayout.Multiplayer(fb.X, fb.Y);
-                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0
-                            : l.HostButton.Contains(mp.X, mp.Y) ? 1
-                            : l.JoinButton.Contains(mp.X, mp.Y) ? 2
+                        int hover = pointerHover
+                            ? (l.Back.Contains(mp.X, mp.Y) ? 0
+                                : l.HostButton.Contains(mp.X, mp.Y) ? 1
+                                : l.JoinButton.Contains(mp.X, mp.Y) ? 2
+                                : -1)
                             : -1;
+                        if (hover >= 0 && hover != hoverButton)
+                            audio?.PlayUi(SoundId.UiHover);
                         hoverButton = hover;
                         renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
                             focusedField, hover, status, statusIsError);
@@ -1589,14 +2074,23 @@ internal static class Program
                     case Screen.SinglePlayer:
                     {
                         var l = MenuLayout.SinglePlayer(fb.X, fb.Y);
-                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.Start.Contains(mp.X, mp.Y) ? 1 : -1;
+                        int hover = -1;
                         int hl = -1;
-                        for (int i = 0; i < 3; i++)
+                        if (pointerHover)
                         {
-                            if (l.Levels[i].Contains(mp.X, mp.Y))
-                                hl = i;
+                            hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.Start.Contains(mp.X, mp.Y) ? 1 : -1;
+                            for (int i = 0; i < 3; i++)
+                            {
+                                if (l.Levels[i].Contains(mp.X, mp.Y))
+                                    hl = i;
+                            }
                         }
 
+                        if (hl >= 0 && hl != hoverLevel)
+                            audio?.PlayUi(SoundId.UiHover);
+                        if (hover >= 0 && hover != hoverButton)
+                            audio?.PlayUi(SoundId.UiHover);
+                        hoverLevel = hl;
                         hoverButton = hover;
                         renderer.RenderSinglePlayerMenu(window, (int)cpuDifficulty, hl, hover, status, statusIsError);
                         break;
@@ -1604,14 +2098,22 @@ internal static class Program
                     case Screen.Settings:
                     {
                         var l = MenuLayout.Settings(fb.X, fb.Y);
-                        int hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.BackToMenu.Contains(mp.X, mp.Y) ? 1 : -1;
+                        int hover = -1;
                         int hr = -1;
-                        for (int i = 0; i < l.Rows.Length; i++)
+                        if (pointerHover)
                         {
-                            if (l.Rows[i].Contains(mp.X, mp.Y))
-                                hr = i;
+                            hover = l.Back.Contains(mp.X, mp.Y) ? 0 : l.BackToMenu.Contains(mp.X, mp.Y) ? 1 : -1;
+                            for (int i = 0; i < l.Rows.Length; i++)
+                            {
+                                if (l.Rows[i].Contains(mp.X, mp.Y))
+                                    hr = i;
+                            }
                         }
 
+                        if (hover >= 0 && hover != hoverButton)
+                            audio?.PlayUi(SoundId.UiHover);
+                        if (hr >= 0 && hr != hoverRow)
+                            audio?.PlayUi(SoundId.UiHover);
                         hoverButton = hover;
                         hoverRow = hr;
                         renderer.RenderSettingsMenu(window, settings.Fullscreen, settings.VSync,
@@ -1646,7 +2148,8 @@ internal static class Program
             if (screen == Screen.Connecting)
             {
                 particles.Update(fdt);
-                renderer.LogThisFrame = logFrame;
+                renderer.LogThisFrame = logFrame || profileFrames;
+                RenderMenuBackdrop(dt);
                 renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
                     focusedField, -1, status, statusIsError);
 
@@ -1663,6 +2166,7 @@ internal static class Program
                         statusIsError = true;
                         hoverButton = -1;
                         SetMouseCaptured(false);
+                        audio?.PlayUi(SoundId.NetError);
                     }
                     else
                     {
@@ -1672,6 +2176,7 @@ internal static class Program
                         selectedPiece = null;
                         buyFlashTimer = 0f;
                         SetMouseCaptured(true);
+                        audio?.PlayUi(SoundId.PlayerJoin);
 
                         if (cpuStartPort > 0)
                         {
@@ -1689,6 +2194,8 @@ internal static class Program
             if (netClient is null)
                 return;
 
+            audio?.SetListener(player.EyePosition, player.ViewDirection);
+
             while (netClient.TryReceive(out NetMessage msg))
             {
                 if (msg.Type == "welcome")
@@ -1703,12 +2210,17 @@ internal static class Program
                     {
                         myTeam = t;
                         haveTeam = true;
-                        if (cam is null)
+                        if (cam is not null)
                         {
-                            if (t == Team.White)
-                                player.SetPose(7f, 13.2f, 0f, -0.26f);
-                            else
-                                player.SetPose(7f, 0.8f, MathF.PI, -0.26f);
+                            player.SetPose(cam[0], cam[1], cam[2], cam[3]);
+                        }
+                        else if (t == Team.White)
+                        {
+                            player.SetPose(7f, 13.2f, 0f, -0.26f);
+                        }
+                        else
+                        {
+                            player.SetPose(7f, 0.8f, MathF.PI, -0.26f);
                         }
                     }
                 }
@@ -1721,6 +2233,8 @@ internal static class Program
                     HandleEvent(msg);
                 }
             }
+
+            FlushPendingLandings();
 
             if (netClient.Disconnected)
             {
@@ -1743,7 +2257,10 @@ internal static class Program
                     SetMouseCaptured(false);
 
                 Vector2 mousePos = mouse is not null ? ToFramebuffer(mouse) : default;
-                backHovered = MenuLayout.StatsBackButton(fb.X, fb.Y).Contains(mousePos.X, mousePos.Y);
+                bool newBackHover = MenuLayout.StatsBackButton(fb.X, fb.Y).Contains(mousePos.X, mousePos.Y);
+                if (newBackHover && !backHovered)
+                    audio?.PlayUi(SoundId.UiHover);
+                backHovered = newBackHover;
                 renderer.RenderStats(window, myTeam, winner.Value, matchSeconds, lastStats, backHovered);
 
                 if (shotPath is not null)
@@ -1776,6 +2293,20 @@ internal static class Program
 
             Vector3 eye = player.EyePosition;
             Vector3 viewDirection = player.ViewDirection;
+            if (shakeTimer > 0f)
+            {
+                shakeTimer = MathF.Max(0f, shakeTimer - fdt);
+                float k = shakeDuration > 0f ? shakeTimer / shakeDuration : 0f;
+                k *= k;
+                float st = (float)NowSeconds() * 57f;
+                Vector3 shake = new(MathF.Sin(st * 1.31f), MathF.Sin(st * 1.07f + 1.3f), MathF.Sin(st * 1.19f + 2.1f));
+                eye += shake * (shakeAmp * k);
+                viewDirection = Vector3.Normalize(viewDirection + new Vector3(
+                    MathF.Sin(st * 0.91f + 0.6f),
+                    MathF.Sin(st * 1.53f),
+                    MathF.Sin(st * 1.11f + 1.9f)) * (0.035f * k));
+            }
+
             hover = WorldRaycaster.Raycast(viewWorld, eye, viewDirection);
 
             bool active = CanCommand();
@@ -1786,6 +2317,23 @@ internal static class Program
                     ? viewWorld.HasMinerals(hover.X, hover.Z)
                     : viewValidator.CanMove(myTeam, selectedPiece, hover.X, hover.Z);
             }
+
+            // Subtle hover feedback: crosshair over an own piece, or a target becoming valid.
+            int hoveredOwnPieceId = -1;
+            PieceKind hoveredOwnKind = PieceKind.Pawn;
+            if (selectedPiece is null && hover.Hit && hover.Piece is { } hp && haveTeam && hp.Team == myTeam)
+            {
+                hoveredOwnPieceId = hp.Id;
+                hoveredOwnKind = hp.Kind;
+            }
+
+            if (hoveredOwnPieceId >= 0 && hoveredOwnPieceId != lastHoverPieceId)
+                audio?.PlayUi(SoundId.PieceSelect, pitch: PieceSelectPitch(hoveredOwnKind), gainScale: 0.24f);
+            lastHoverPieceId = hoveredOwnPieceId;
+
+            if (hoverValidTarget && !lastHoverValidTarget)
+                audio?.PlayUi(SoundId.UiHover, pitch: 1.12f, gainScale: 0.85f);
+            lastHoverValidTarget = hoverValidTarget;
 
             int minerals = haveTeam && myTeam == Team.Black ? snapBlackMinerals : snapWhiteMinerals;
             string teamName = haveTeam ? myTeam.ToString().ToUpperInvariant() : "CONNECTING";
@@ -1825,13 +2373,16 @@ internal static class Program
             if (fxDemo && haveSnapshot && !fxSpawned)
             {
                 fxSpawned = true;
-                particles.EmitCapture(7f, 0.7f, 9.5f, Team.Black);
-                particles.EmitCapture(5.5f, 0.6f, 6.5f, Team.White);
+                particles.EmitCapture(7f, 0.7f, 9.5f, Team.Black, PieceKind.Queen);
+                particles.EmitCapture(5.5f, 0.6f, 6.5f, Team.White, PieceKind.Knight);
+                particles.EmitDeposit(4.5f, 0.3f, 10.5f, Team.White);
+                particles.EmitMoveShowcase();
+                particles.EmitBoardPulse(7f, 0.05f, 7f, new Vector4(1.3f, 1.2f, 0.6f, 0.55f), 6f, 0.8f);
                 for (int i = 0; i < 4; i++)
                     particles.Update(0.03f);
             }
 
-            renderer.LogThisFrame = logFrame;
+            renderer.LogThisFrame = logFrame || profileFrames;
             renderer.Render(
                 window,
                 viewWorld,
@@ -1872,6 +2423,8 @@ internal static class Program
         {
             ClientLog.Write($"[window] event Closing | {WinSnap()}");
             StopConnections();
+            audio?.Dispose();
+            audio = null;
             input?.Dispose();
             renderer.Dispose();
         };
@@ -1880,3 +2433,4 @@ internal static class Program
         return 0;
     }
 }
+

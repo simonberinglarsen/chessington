@@ -12,7 +12,7 @@ namespace Chessington.Client;
 /// <summary>
 /// First-person voxel renderer: textured world mesh, tile highlight frames and a pixel-font HUD.
 /// </summary>
-internal sealed class VoxelRenderer : IDisposable
+internal sealed partial class VoxelRenderer : IDisposable
 {
     private const int FloatsPerVertex = 8; // pos(3) normal(3) uv(2)
 
@@ -25,27 +25,36 @@ internal sealed class VoxelRenderer : IDisposable
     private uint _hudVao;
     private uint _hudVbo;
     private uint _blockTexture;
+    private uint _cloudMapTexture;
     private uint _fontTexture;
     private uint _iconTexture;
     private uint _logoTexture;
+    private Logo3D? _logo3D;
     private int _uViewProj;
     private int _uAtlas;
     private int _uTint;
     private int _uEmissive;
     private int _uLightViewProj;
     private int _uShadowMap;
+    private int _uCamPos;
+    private int _uTime;
+    private int _uFogColor;
+    private int _uWind;
+    private int _uCloudMap;
 
     private const int ShadowMapSize = 2048;
     private uint _shadowFbo;
     private uint _shadowTexture;
     private uint _shadowProgram;
     private int _uShadowViewProj;
+    private int _uShadowAtlas;
 
     private uint _particleProgram;
     private int _uParticleViewProj;
     private uint _particleVao;
     private uint _particleVbo;
-    private readonly List<float> _particleVerts = new();
+    private readonly List<float> _particleVertsAlpha = new();
+    private readonly List<float> _particleVertsAdd = new();
     private readonly List<float> _scratchVerts = new();
 
     private readonly List<float> _worldVerts = new();
@@ -91,19 +100,29 @@ internal sealed class VoxelRenderer : IDisposable
         _uEmissive = gl.GetUniformLocation(_program, "uEmissive");
         _uLightViewProj = gl.GetUniformLocation(_program, "uLightViewProj");
         _uShadowMap = gl.GetUniformLocation(_program, "uShadowMap");
+        _uCamPos = gl.GetUniformLocation(_program, "uCamPos");
+        _uTime = gl.GetUniformLocation(_program, "uTime");
+        _uFogColor = gl.GetUniformLocation(_program, "uFogColor");
+        _uWind = gl.GetUniformLocation(_program, "uWind");
+        _uCloudMap = gl.GetUniformLocation(_program, "uCloudMap");
 
         CreateVertexArray(gl, out _blockVao, out _blockVbo);
         CreateVertexArray(gl, out _highlightVao, out _highlightVbo);
         CreateVertexArray(gl, out _hudVao, out _hudVbo);
 
         _blockTexture = CreateTexture(gl, TextureAtlas.Build(), TextureAtlas.Width, TextureAtlas.Height);
+        _cloudMapTexture = CreateCloudMapTexture(gl);
         _fontTexture = CreateTexture(gl, PixelFont.BuildTexture(), PixelFont.Width, PixelFont.Height);
         _iconTexture = CreateTexture(gl, HudPieceIcons.BuildAtlas(), HudPieceIcons.AtlasWidth, HudPieceIcons.AtlasHeight, linear: true);
-        _logoTexture = CreateTexture(gl, GameLogo.Build(), GameLogo.Width, GameLogo.Height);
+        _logo3D = new Logo3D();
+        _logo3D.Initialize(gl);
+        _logoTexture = _logo3D.TextureId;
 
         CreateShadowResources(gl);
+        InitializePost(gl);
         _shadowProgram = CreateProgram(gl, ShadowVertexShaderSource, ShadowFragmentShaderSource);
         _uShadowViewProj = gl.GetUniformLocation(_shadowProgram, "uViewProj");
+        _uShadowAtlas = gl.GetUniformLocation(_shadowProgram, "uAtlas");
 
         _particleProgram = CreateProgram(gl, ParticleVertexShaderSource, ParticleFragmentShaderSource);
         _uParticleViewProj = gl.GetUniformLocation(_particleProgram, "uViewProj");
@@ -164,7 +183,8 @@ internal sealed class VoxelRenderer : IDisposable
         string? banner = null,
         Vector4? bannerColor = null,
         string? teamLabel = null,
-        float fovY = PlayerController.DefaultFovYDegrees * MathF.PI / 180f)
+        float fovY = PlayerController.DefaultFovYDegrees * MathF.PI / 180f,
+        bool drawHud = true)
     {
         if (_gl is null)
             return;
@@ -184,8 +204,8 @@ internal sealed class VoxelRenderer : IDisposable
         Matrix4x4 projection = Matrix4x4.CreatePerspectiveFieldOfView(fovY, _fbW / _fbH, 0.05f, 120f);
         Matrix4x4 viewProjection = view * projection;
 
-        // Directional sun matching the shader's lightDir, framed around the whole floor.
-        Vector3 sunDir = Vector3.Normalize(new Vector3(0.45f, 1.0f, 0.35f));
+        // Directional late-afternoon sun matching the shader's lightDir, framed around the whole floor.
+        Vector3 sunDir = Vector3.Normalize(new Vector3(0.62f, 0.66f, 0.40f));
         Vector3 sunTarget = new(7f, 0f, 7f);
         Matrix4x4 lightView = Matrix4x4.CreateLookAt(sunTarget + sunDir * 30f, sunTarget, Vector3.UnitY);
         Matrix4x4 lightProjection = Matrix4x4.CreateOrthographic(22f, 22f, 1f, 60f);
@@ -193,8 +213,16 @@ internal sealed class VoxelRenderer : IDisposable
 
         BuildWorldMesh(world);
         BuildHighlights(world, selectedPiece, hover, hoverValidTarget);
-        BuildHud(minerals, selectedSlot, selectedPiece, mouseCaptured, flashSlot, flashSuccess, flashAmount, _fbW, _fbH,
-            banner, bannerColor ?? new Vector4(1f, 0.90f, 0.45f, 1f), teamLabel);
+        if (drawHud)
+        {
+            BuildHud(minerals, selectedSlot, selectedPiece, mouseCaptured, flashSlot, flashSuccess, flashAmount, _fbW, _fbH,
+                banner, bannerColor ?? new Vector4(1f, 0.90f, 0.45f, 1f), teamLabel);
+        }
+        else
+        {
+            _hudVerts.Clear();
+            _hudBatches.Clear();
+        }
         long tBuild = Stopwatch.GetTimestamp();
         UploadList(gl, _blockVbo, _worldVerts);
         long tUploadWorld = Stopwatch.GetTimestamp();
@@ -210,14 +238,25 @@ internal sealed class VoxelRenderer : IDisposable
 
         gl.UseProgram(_shadowProgram);
         SetMatrixUniform(gl, _uShadowViewProj, lightViewProjection);
+        gl.ActiveTexture(TextureUnit.Texture0);
+        gl.BindTexture(TextureTarget.Texture2D, _blockTexture);
+        gl.Uniform1(_uShadowAtlas, 0);
         gl.BindVertexArray(_blockVao);
         gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_worldVertexCount);
 
-        // ----- Main framebuffer -----
-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        // ----- HDR scene pass (MSAA when available) -----
+        EnsurePostResources(gl, size.X, size.Y);
+        uint sceneFbo = _postUseMsaa ? _sceneMsaaFbo : _sceneResolveFbo;
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, sceneFbo);
         gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
-        gl.ClearColor(0.52f, 0.74f, 0.95f, 1f);
+        gl.ClearColor(0f, 0f, 0f, 1f);
         gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+
+        float time = (float)(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+        Vector3 fogColor = new(0.72f, 0.83f, 0.95f);
+
+        // ----- Sky pass (gradient + sun + drifting voxel clouds) -----
+        RenderSky(gl, eye, forward, fovY, _fbW / _fbH, time);
 
         // ----- World pass -----
         gl.Enable(EnableCap.DepthTest);
@@ -229,19 +268,29 @@ internal sealed class VoxelRenderer : IDisposable
         gl.Uniform1(_uShadowMap, 1);
         gl.ActiveTexture(TextureUnit.Texture1);
         gl.BindTexture(TextureTarget.Texture2D, _shadowTexture);
+        gl.ActiveTexture(TextureUnit.Texture2);
+        gl.BindTexture(TextureTarget.Texture2D, _cloudMapTexture);
         gl.ActiveTexture(TextureUnit.Texture0);
         gl.BindTexture(TextureTarget.Texture2D, _blockTexture);
+        gl.Uniform1(_uCloudMap, 2);
         gl.Uniform4(_uTint, 1f, 1f, 1f, 1f);
         gl.Uniform1(_uEmissive, 0f);
+        gl.Uniform3(_uCamPos, eye.X, eye.Y, eye.Z);
+        gl.Uniform1(_uTime, time);
+        gl.Uniform3(_uFogColor, fogColor.X, fogColor.Y, fogColor.Z);
         SetMatrixUniform(gl, _uViewProj, viewProjection);
         SetMatrixUniform(gl, _uLightViewProj, lightViewProjection);
 
+        gl.Uniform1(_uWind, 1f);
         gl.BindVertexArray(_blockVao);
         gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_worldVertexCount);
+        gl.Uniform1(_uWind, 0f);
         long tMain = Stopwatch.GetTimestamp();
 
-        // ----- Highlight boxes (unlit tinted bars) -----
+        // ----- Highlight boxes (unlit tinted bars + translucent destination fill) -----
         gl.Uniform1(_uEmissive, 1f);
+        gl.Enable(EnableCap.Blend);
+        gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         foreach (var (tint, verts) in _highlightDraws)
         {
             if (verts.Count == 0)
@@ -252,17 +301,25 @@ internal sealed class VoxelRenderer : IDisposable
             gl.BindVertexArray(_highlightVao);
             gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(verts.Count / FloatsPerVertex));
         }
+        gl.Disable(EnableCap.Blend);
 
         long tHighlights = Stopwatch.GetTimestamp();
 
-        // ----- Particles (mining chips, extraction / capture bursts) -----
+        // ----- Particles (mining chips, extraction / capture bursts, dust and trails) -----
         if (particles is { Count: > 0 })
-            RenderParticles(gl, particles, viewProjection, forward);
+            RenderParticles(gl, particles, viewProjection, forward, eye, time);
         long tParticles = Stopwatch.GetTimestamp();
 
-        // ----- HUD pass -----
+        // ----- Post-process (resolve MSAA, bloom, god rays, tonemap) -> default framebuffer -----
+        gl.BindVertexArray(0);
+        RenderPostProcess(gl, size.X, size.Y, viewProjection, eye, forward, sunDir, time);
+        long tPost = Stopwatch.GetTimestamp();
+
+        // ----- HUD pass (drawn on the default framebuffer after post) -----
         if (_hudVerts.Count > 0)
         {
+            gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+            gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
             gl.UseProgram(_program);
             gl.Disable(EnableCap.DepthTest);
             gl.Disable(EnableCap.CullFace);
@@ -302,7 +359,7 @@ internal sealed class VoxelRenderer : IDisposable
         if (LogThisFrame || frameMs > 50.0)
         {
             double F(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
-            ClientLog.Write($"[render] WorldFrame total={frameMs:0.0}ms build={F(tStartFrame, tBuild):0.0} uploadWorld={F(tBuild, tUploadWorld):0.0} shadow+main={F(tUploadWorld, tMain):0.0} highlights={F(tMain, tHighlights):0.0} particles={F(tHighlights, tParticles):0.0} hud={F(tParticles, tEndFrame):0.0} worldVerts={_worldVertexCount} hudVerts={_hudVerts.Count / FloatsPerVertex} fb={size.X}x{size.Y}");
+            ClientLog.Write($"[render] WorldFrame total={frameMs:0.0}ms build={F(tStartFrame, tBuild):0.0} uploadWorld={F(tBuild, tUploadWorld):0.0} shadow+main={F(tUploadWorld, tMain):0.0} highlights={F(tMain, tHighlights):0.0} particles={F(tHighlights, tParticles):0.0} post={F(tParticles, tPost):0.0} hud={F(tPost, tEndFrame):0.0} worldVerts={_worldVertexCount} hudVerts={_hudVerts.Count / FloatsPerVertex} fb={size.X}x{size.Y}");
         }
     }
 
@@ -337,10 +394,89 @@ internal sealed class VoxelRenderer : IDisposable
             }
         }
 
+        // Grass tufts and scattered pixel flowers on the outer grass ring (not on the board).
+        for (int z = 0; z < BoardGeometry.FloorSize; z++)
+        {
+            for (int x = 0; x < BoardGeometry.FloorSize; x++)
+            {
+                if (!BoardGeometry.InBoard(x, z))
+                    AddGrassDecor(_worldVerts, x, z);
+            }
+        }
+
         foreach (Piece piece in world.Pieces)
             AddPiece(_worldVerts, world, piece);
 
         _worldVertexCount = _worldVerts.Count / FloatsPerVertex;
+    }
+
+    /// <summary>Deterministic tufts of cut-out grass and occasional flowers on one grass tile.</summary>
+    private static void AddGrassDecor(List<float> verts, int tileX, int tileZ)
+    {
+        uint h = (uint)(tileX * 73856093) ^ (uint)(tileZ * 19349663) ^ 0x9E3779B9u;
+        var rng = new Random((int)(h & 0x7FFFFFFF));
+        float Range(float a, float b) => a + (float)rng.NextDouble() * (b - a);
+
+        int tufts = rng.NextDouble() < 0.55 ? 2 : 1;
+        float firstX = tileX + 0.5f + Range(-0.3f, 0.3f);
+        float firstZ = tileZ + 0.5f + Range(-0.3f, 0.3f);
+        for (int i = 0; i < tufts; i++)
+        {
+            float px = i == 0 ? firstX : tileX + 0.5f + Range(-0.32f, 0.32f);
+            float pz = i == 0 ? firstZ : tileZ + 0.5f + Range(-0.32f, 0.32f);
+            if (i > 0 && MathF.Abs(px - firstX) < 0.16f && MathF.Abs(pz - firstZ) < 0.16f)
+                px += px < firstX ? -0.2f : 0.2f;
+            float height = Range(0.26f, 0.44f);
+            float width = Range(0.32f, 0.46f);
+            float yaw = Range(0f, MathF.PI);
+            AddCrossedQuads(verts, px, 0f, pz, yaw, width, height, BlockTexture.GrassBlade);
+        }
+
+        // Roughly one flower every nine grass tiles, in three colours.
+        if (rng.NextDouble() < 0.11)
+        {
+            float fx = tileX + 0.5f + Range(-0.3f, 0.3f);
+            float fz = tileZ + 0.5f + Range(-0.3f, 0.3f);
+            if (MathF.Abs(fx - firstX) < 0.14f && MathF.Abs(fz - firstZ) < 0.14f)
+                fz += fz < firstZ ? -0.2f : 0.2f;
+            double roll = rng.NextDouble();
+            BlockTexture flower = roll < 0.42 ? BlockTexture.FlowerRed
+                : roll < 0.70 ? BlockTexture.FlowerYellow
+                : BlockTexture.FlowerBlue;
+            float height = Range(0.30f, 0.40f);
+            float width = Range(0.26f, 0.34f);
+            float yaw = Range(0f, MathF.PI);
+            AddCrossedQuads(verts, fx, 0f, fz, yaw, width, height, flower);
+        }
+    }
+
+    /// <summary>
+    /// Two upright quads crossed in an X, drawn double-sided with upward normals so cut-out
+    /// foliage reads softly lit from every angle. The vertex shader sways these tiles in the wind.
+    /// </summary>
+    private static void AddCrossedQuads(List<float> verts, float cx, float baseY, float cz, float yaw, float width, float height, BlockTexture texture)
+    {
+        var (tu0, tv0, tu1, tv1) = TextureAtlas.UvRect(texture);
+        const float sink = 0.012f;
+        float y0 = baseY - sink;
+        float y1 = baseY + height;
+        float hw = width * 0.5f;
+
+        for (int side = 0; side < 2; side++)
+        {
+            float a = yaw + side * MathF.PI * 0.5f;
+            Vector3 half = new(MathF.Cos(a) * hw, 0f, MathF.Sin(a) * hw);
+            Vector3 center = new(cx, 0f, cz);
+            Vector3 bl = center - half + new Vector3(0f, y0, 0f);
+            Vector3 br = center + half + new Vector3(0f, y0, 0f);
+            Vector3 tr = center + half + new Vector3(0f, y1, 0f);
+            Vector3 tl = center - half + new Vector3(0f, y1, 0f);
+            Vector3 n = Vector3.UnitY;
+            // Front face.
+            AddQuad(verts, bl, br, tr, tl, n, (tu0, tv0), (tu1, tv0), (tu1, tv1), (tu0, tv1));
+            // Back face (reverse winding) so the cut-out is visible from behind.
+            AddQuad(verts, bl, tl, tr, br, n, (tu0, tv0), (tu0, tv1), (tu1, tv1), (tu1, tv0));
+        }
     }
 
     private void AddPiece(List<float> verts, World world, Piece piece)
@@ -367,7 +503,7 @@ internal sealed class VoxelRenderer : IDisposable
                 float centerZ = cz + lungeZ;
 
                 _scratchVerts.Clear();
-                AddLathe(_scratchVerts, PawnLatheProfile, centerX, baseY, centerZ, 24, 1.0f, wool);
+                AddLathe(_scratchVerts, PawnLatheProfile, centerX, baseY, centerZ, 32, 1.0f, wool);
                 for (int i = 0; i + 7 < _scratchVerts.Count; i += 8)
                 {
                     _scratchVerts[i] = centerX + (_scratchVerts[i] - centerX) * sxz;
@@ -381,7 +517,7 @@ internal sealed class VoxelRenderer : IDisposable
                 return;
             }
 
-            AddLathe(verts, PawnLatheProfile, cx, baseY, cz, 24, 1.0f, wool);
+            AddLathe(verts, PawnLatheProfile, cx, baseY, cz, 32, 1.0f, wool);
             return;
         }
 
@@ -518,7 +654,41 @@ internal sealed class VoxelRenderer : IDisposable
         var (tu0, tv0, tu1, tv1) = TextureAtlas.UvRect(texture);
         (float U, float V) Uv(float u, float v) => (tu0 + u * (tu1 - tu0), tv0 + v * (tv1 - tv0));
 
-        for (int p = 0; p < profile.Length - 1; p++)
+        int segCount = profile.Length - 1;
+
+        // Outward (radial, y) normal of every profile segment.
+        var segNormals = new Vector2[segCount];
+        for (int p = 0; p < segCount; p++)
+        {
+            Vector2 d = profile[p + 1] - profile[p];
+            if (d.LengthSquared() < 1e-12f)
+            {
+                segNormals[p] = p > 0 ? segNormals[p - 1] : Vector2.UnitX;
+                continue;
+            }
+
+            segNormals[p] = Vector2.Normalize(new Vector2(d.Y, -d.X));
+        }
+
+        // Blend the normals of adjacent segments unless the profile makes a sharp crease there.
+        // This turns the lathed pieces from faceted rings into smooth turned surfaces while
+        // keeping rims, collars and crenel edges crisp (same vertex positions and winding as before).
+        const float SmoothCreaseCos = 0.55f; // ~57 degrees
+        Vector2 NormalAt(int seg, bool atStart)
+        {
+            Vector2 here = segNormals[seg];
+            int other = atStart ? seg - 1 : seg + 1;
+            if (other < 0 || other >= segCount)
+                return here;
+            Vector2 there = segNormals[other];
+            if (Vector2.Dot(here, there) < SmoothCreaseCos)
+                return here;
+            Vector2 sum = here + there;
+            float len = sum.Length();
+            return len > 1e-6f ? sum / len : here;
+        }
+
+        for (int p = 0; p < segCount; p++)
         {
             float ra = profile[p].X;
             float ya = baseY + profile[p].Y;
@@ -530,6 +700,14 @@ internal sealed class VoxelRenderer : IDisposable
 
             float va = Math.Clamp(profile[p].Y / heightForUv, 0f, 1f);
             float vb = Math.Clamp(profile[p + 1].Y / heightForUv, 0f, 1f);
+
+            Vector2 nrA = NormalAt(p, true);
+            Vector2 nrB = NormalAt(p, false);
+            // Points on the rotation axis must have a purely vertical normal.
+            if (ra <= 1e-5f)
+                nrA = new Vector2(0f, nrA.Y >= 0f ? 1f : -1f);
+            if (rb <= 1e-5f)
+                nrB = new Vector2(0f, nrB.Y >= 0f ? 1f : -1f);
 
             for (int s = 0; s < sides; s++)
             {
@@ -543,6 +721,11 @@ internal sealed class VoxelRenderer : IDisposable
                 Vector3 B0 = new(cx + rb * c0, yb, cz + rb * s0);
                 Vector3 B1 = new(cx + rb * c1, yb, cz + rb * s1);
 
+                Vector3 nA0 = new(nrA.X * c0, nrA.Y, nrA.X * s0);
+                Vector3 nA1 = new(nrA.X * c1, nrA.Y, nrA.X * s1);
+                Vector3 nB0 = new(nrB.X * c0, nrB.Y, nrB.X * s0);
+                Vector3 nB1 = new(nrB.X * c1, nrB.Y, nrB.X * s1);
+
                 float u0 = (float)s / sides;
                 float u1 = (float)(s + 1) / sides;
                 (float U, float V) uvA0 = Uv(u0, va);
@@ -553,19 +736,16 @@ internal sealed class VoxelRenderer : IDisposable
                 if (ra <= 1e-5f)
                 {
                     // Bottom cap fan at an axis point.
-                    Vector3 n = SafeNormalize(Vector3.Cross(B0 - A0, B1 - A0));
-                    AddTriangle(verts, A0, B0, B1, n, uvA0, uvB0, uvB1);
+                    AddTriangleN(verts, A0, B0, B1, nA0, nB0, nB1, uvA0, uvB0, uvB1);
                 }
                 else if (rb <= 1e-5f)
                 {
                     // Top cap fan at an axis point.
-                    Vector3 n = SafeNormalize(Vector3.Cross(B0 - A0, A1 - A0));
-                    AddTriangle(verts, A0, B0, A1, n, uvA0, uvB0, uvA1);
+                    AddTriangleN(verts, A0, B0, A1, nA0, nB0, nA1, uvA0, uvB0, uvA1);
                 }
                 else
                 {
-                    Vector3 n = SafeNormalize(Vector3.Cross(B0 - A0, B1 - A0));
-                    AddQuad(verts, A0, B0, B1, A1, n, uvA0, uvB0, uvB1, uvA1);
+                    AddQuadN(verts, A0, B0, B1, A1, nA0, nB0, nB1, nA1, uvA0, uvB0, uvB1, uvA1);
                 }
             }
         }
@@ -715,13 +895,13 @@ internal sealed class VoxelRenderer : IDisposable
             new(0.022f, height * 0.85f),
             new(0.000f, height),
         };
-        AddLathe(verts, profile, px, baseY, pz, 10, height, texture);
+        AddLathe(verts, profile, px, baseY, pz, 16, height, texture);
     }
 
     /// <summary>Small revolved ball finial standing on its own bottom.</summary>
     private static void AddBall(List<float> verts, float px, float baseY, float pz, float radius, BlockTexture texture)
     {
-        const int steps = 6;
+        const int steps = 10;
         var profile = new Vector2[steps + 1];
         for (int i = 0; i <= steps; i++)
         {
@@ -729,7 +909,7 @@ internal sealed class VoxelRenderer : IDisposable
             profile[i] = new Vector2(MathF.Max(0f, radius * MathF.Cos(theta)), radius + radius * MathF.Sin(theta));
         }
 
-        AddLathe(verts, profile, px, baseY, pz, 12, radius * 2f, texture);
+        AddLathe(verts, profile, px, baseY, pz, 20, radius * 2f, texture);
     }
 
     /// <summary>
@@ -807,8 +987,8 @@ internal sealed class VoxelRenderer : IDisposable
         AddLathe(verts, KnightFootProfile, cx, baseY, cz, 32, 0.218f, wool);
 
         // 2) Lofted horse body.
-        const int subdiv = 4;
-        const int ringSegs = 16;
+        const int subdiv = 5;
+        const int ringSegs = 24;
         const float superExp = 2f / 2.6f; // rounded-rectangle cross-sections
 
         int ctrl = KnightSpine.Length;
@@ -876,6 +1056,23 @@ internal sealed class VoxelRenderer : IDisposable
             }
         }
 
+        // Smooth per-vertex normals from the ring / spine tangents so the horse bust shades
+        // continuously instead of showing flat facets.
+        var ringNormals = new Vector3[ringCount, ringSegs];
+        for (int i = 0; i < ringCount; i++)
+        {
+            int iPrev = Math.Max(i - 1, 0);
+            int iNext = Math.Min(i + 1, ringCount - 1);
+            for (int k = 0; k < ringSegs; k++)
+            {
+                int kPrev = (k - 1 + ringSegs) % ringSegs;
+                int kNext = (k + 1) % ringSegs;
+                Vector3 alongRing = ringWorld[i, kNext] - ringWorld[i, kPrev];
+                Vector3 alongSpine = ringWorld[iNext, k] - ringWorld[iPrev, k];
+                ringNormals[i, k] = SafeNormalize(Vector3.Cross(alongRing, alongSpine));
+            }
+        }
+
         for (int i = 0; i < ringCount - 1; i++)
         {
             for (int k = 0; k < ringSegs; k++)
@@ -891,14 +1088,28 @@ internal sealed class VoxelRenderer : IDisposable
                 var uc = ringUv[i + 1, k1];
                 var ud = ringUv[i + 1, k];
 
+                Vector3 aN = ringNormals[i, k];
+                Vector3 bN = ringNormals[i, k1];
+                Vector3 cN = ringNormals[i + 1, k1];
+                Vector3 dN = ringNormals[i + 1, k];
+
                 if (mirrorX < 0f)
                 {
                     (b, d) = (d, b);
                     (ub, ud) = (ud, ub);
+                    (bN, dN) = (dN, bN);
                 }
 
-                Vector3 n = SafeNormalize(Vector3.Cross(b - a, c - a));
-                AddQuad(verts, a, b, c, d, n, ua, ub, uc, ud);
+                Vector3 faceN = SafeNormalize(Vector3.Cross(b - a, c - a));
+                if (Vector3.Dot(aN + bN + cN + dN, faceN) < 0f)
+                {
+                    aN = -aN;
+                    bN = -bN;
+                    cN = -cN;
+                    dN = -dN;
+                }
+
+                AddQuadN(verts, a, b, c, d, aN, bN, cN, dN, ua, ub, uc, ud);
             }
         }
 
@@ -1327,6 +1538,34 @@ internal sealed class VoxelRenderer : IDisposable
         PushVertex(verts, p2, normal, uv2);
     }
 
+    /// <summary>Triangle with a separate smooth normal per vertex.</summary>
+    private static void AddTriangleN(
+        List<float> verts,
+        Vector3 p0, Vector3 p1, Vector3 p2,
+        Vector3 n0, Vector3 n1, Vector3 n2,
+        (float U, float V) uv0, (float U, float V) uv1, (float U, float V) uv2)
+    {
+        PushVertex(verts, p0, n0, uv0);
+        PushVertex(verts, p1, n1, uv1);
+        PushVertex(verts, p2, n2, uv2);
+    }
+
+    /// <summary>Quad (two triangles) with a separate smooth normal per vertex.</summary>
+    private static void AddQuadN(
+        List<float> verts,
+        Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+        Vector3 n0, Vector3 n1, Vector3 n2, Vector3 n3,
+        (float U, float V) uv0, (float U, float V) uv1, (float U, float V) uv2, (float U, float V) uv3)
+    {
+        PushVertex(verts, p0, n0, uv0);
+        PushVertex(verts, p1, n1, uv1);
+        PushVertex(verts, p2, n2, uv2);
+
+        PushVertex(verts, p0, n0, uv0);
+        PushVertex(verts, p2, n2, uv2);
+        PushVertex(verts, p3, n3, uv3);
+    }
+
     // ------------------------------------------------------------------ highlights
 
     private void BuildHighlights(World world, Piece? selectedPiece, WorldHit hover, bool hoverValidTarget)
@@ -1341,11 +1580,18 @@ internal sealed class VoxelRenderer : IDisposable
             // Moving a knight/bishop/rook/queen: highlight the hovered destination square itself.
             if (selectingMove)
             {
+                var tileFill = new List<float>();
+                AddTileFill(tileFill, world, hover.X, hover.Z);
+                Vector4 fillTint = hoverValidTarget
+                    ? new Vector4(0.35f, 1f, 0.50f, 0.26f)   // legal destination: translucent green glow
+                    : new Vector4(1f, 0.32f, 0.26f, 0.24f);  // illegal destination: translucent red
+                _highlightDraws.Add((fillTint, tileFill));
+
                 var tileVerts = new List<float>();
                 AddTileHighlightBox(tileVerts, world, hover.X, hover.Z);
                 Vector4 tileTint = hoverValidTarget
-                    ? new Vector4(0.35f, 1f, 0.50f, 1f)   // legal destination
-                    : new Vector4(1f, 0.35f, 0.30f, 1f);  // illegal destination
+                    ? new Vector4(0.45f, 1.15f, 0.60f, 1f)   // legal destination
+                    : new Vector4(1.15f, 0.40f, 0.34f, 1f);  // illegal destination
                 _highlightDraws.Add((tileTint, tileVerts));
             }
 
@@ -1369,13 +1615,28 @@ internal sealed class VoxelRenderer : IDisposable
             }
         }
 
-        // Persistent thick YELLOW selection box around the selected piece.
+        // Persistent thick YELLOW selection box around the selected piece + pulsing tile ring.
         if (selectedPiece is not null)
         {
             var verts = new List<float>();
             AddPieceBox(verts, world, selectedPiece);
-            _highlightDraws.Add((new Vector4(1f, 0.86f, 0.25f, 1f), verts));
+            float pulse = 0.5f + 0.5f * MathF.Sin((float)(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency) * 5.5f);
+            _highlightDraws.Add((new Vector4(1.25f, 1.08f, 0.35f, 1f), verts));
+
+            var ring = new List<float>();
+            AddTileHighlightBox(ring, world, selectedPiece.X, selectedPiece.Z);
+            _highlightDraws.Add((new Vector4(1.2f, 0.95f, 0.30f, 0.35f + 0.45f * pulse), ring));
         }
+    }
+
+    /// <summary>Translucent flat fill covering a hovered destination tile.</summary>
+    private static void AddTileFill(List<float> verts, World world, int tx, int tz)
+    {
+        if (!BoardGeometry.InFloor(tx, tz))
+            return;
+
+        float y = Rules.MineralHeight(world.MineralsAt(tx, tz)) + 0.012f;
+        AddCube(verts, tx + 0.5f, y, tz + 0.5f, 0.94f, 0.008f, 0.94f, BlockTexture.Solid, BlockTexture.Solid);
     }
 
     /// <summary>Thick square outline sitting on the hovered tile's top surface (destination cursor).</summary>
@@ -1479,10 +1740,10 @@ internal sealed class VoxelRenderer : IDisposable
 
     private static readonly Vector4[] GemShadesFull =
     {
-        new(0.14f, 0.48f, 0.62f, 1f),
-        new(0.42f, 0.92f, 1.00f, 1f),
-        new(0.88f, 1.00f, 1.00f, 1f),
-        new(0.88f, 1.00f, 1.00f, 1f),
+        new(0.20f, 0.64f, 0.86f, 1f),
+        new(0.46f, 0.96f, 1.00f, 1f),
+        new(0.94f, 1.00f, 1.00f, 1f),
+        new(0.94f, 1.00f, 1.00f, 1f),
     };
 
     private static readonly Vector4[] GemShadesEmpty =
@@ -1535,12 +1796,16 @@ internal sealed class VoxelRenderer : IDisposable
         string hint = mouseCaptured
             ? "WASD MOVE  MOUSE LOOK  CLICK PIECE THEN TARGET  WHEEL/1-5 SELECT  RMB BUY  ESC"
             : "CLICK TO CAPTURE MOUSE  WHEEL/1-5 SELECT  RMB BUY";
-        AddHudText(hint, 14f, 12f, hintScale, new Vector4(0.92f, 0.92f, 0.92f, 0.9f), shadow: true);
+        float hintW = MeasureText(hint, hintScale);
+        AddHudSolidRect(8f, 7f, 14f + hintW + 7f, 12f + 5f * hintScale + 6f, new Vector4(0.02f, 0.03f, 0.05f, 0.34f));
+        AddHudText(hint, 14f, 12f, hintScale, new Vector4(0.94f, 0.95f, 0.97f, 0.95f), shadow: true);
 
         if (!string.IsNullOrEmpty(teamLabel))
         {
             float labelW = MeasureText(teamLabel, hintScale);
-            AddHudText(teamLabel, w - labelW - 14f, 12f, hintScale, new Vector4(0.82f, 0.94f, 1f, 0.95f), shadow: true);
+            float lx = w - labelW - 14f;
+            AddHudSolidRect(lx - 7f, 7f, w - 8f, 12f + 5f * hintScale + 6f, new Vector4(0.02f, 0.03f, 0.05f, 0.34f));
+            AddHudText(teamLabel, lx, 12f, hintScale, new Vector4(0.86f, 0.95f, 1f, 0.97f), shadow: true);
         }
 
         // ----- Minecraft-style bottom HUD: minerals row, XP-style bar, 5-slot hotbar -----
@@ -1571,12 +1836,46 @@ internal sealed class VoxelRenderer : IDisposable
         float rowY = xpY - 2.5f * scale - rowH;
         int fullGems = Math.Clamp(minerals / 10, 0, 10);
 
+        float hudTime = (float)(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+        int twinkleGem = fullGems > 0 ? (int)(hudTime * 2.4f) % fullGems : -1;
         for (int i = 0; i < 10; i++)
         {
-            Vector4[] shades = i < fullGems ? GemShadesFull : GemShadesEmpty;
+            bool full = i < fullGems;
+            Vector4[] shades = full ? GemShadesFull : GemShadesEmpty;
             float gx = x0 + i * gemStep;
+            if (full)
+            {
+                // Pixel-art halo layers behind each charged gem, breathing gently.
+                float pulse = 0.85f + 0.15f * MathF.Sin(hudTime * 3.1f + i * 0.8f);
+                float outerPixel = gemPixel * 1.55f;
+                AddHudGemGlow(GemIcon,
+                    gx + gemSize * 0.5f - 9f * outerPixel * 0.5f,
+                    rowY + gemSize * 0.5f - 9f * outerPixel * 0.5f,
+                    outerPixel,
+                    new Vector4(0.32f, 0.86f, 1.0f, 0.30f * pulse));
+                float innerPixel = gemPixel * 1.18f;
+                AddHudGemGlow(GemIcon,
+                    gx + gemSize * 0.5f - 9f * innerPixel * 0.5f,
+                    rowY + gemSize * 0.5f - 9f * innerPixel * 0.5f,
+                    innerPixel,
+                    new Vector4(0.66f, 0.98f, 1.0f, 0.55f * pulse));
+            }
+
             AddHudSprite(GemIcon, gx + gemPixel * 0.5f, rowY + gemPixel * 0.5f, gemPixel, ShadowShades);
             AddHudSprite(GemIcon, gx, rowY, gemPixel, shades);
+
+            if (i == twinkleGem)
+            {
+                // Tiny cross-shaped shimmer hopping from one charged gem to the next.
+                float tw = 0.55f + 0.45f * MathF.Sin(hudTime * 9.0f + i);
+                float cx = gx + gemSize * 0.92f;
+                float cy = rowY - 1.5f;
+                float sparkArm = gemPixel * 1.7f;
+                float th = MathF.Max(1.6f, gemPixel * 0.7f);
+                Vector4 spark = new(0.94f, 1f, 1f, 0.55f + 0.4f * tw);
+                AddHudSolidRect(cx - sparkArm, cy - th * 0.5f, cx + sparkArm, cy + th * 0.5f, spark);
+                AddHudSolidRect(cx - th * 0.5f, cy - sparkArm, cx + th * 0.5f, cy + sparkArm, spark);
+            }
         }
 
         string mineralText = $"MINERALS {minerals}";
@@ -1692,7 +1991,7 @@ internal sealed class VoxelRenderer : IDisposable
 
     // ------------------------------------------------------------------ menus
 
-    private bool BeginOverlay(IWindow window, out float w, out float h, out float s, out int baseScale, out int small)
+    private bool BeginOverlay(IWindow window, out float w, out float h, out float s, out int baseScale, out int small, bool drawBackdrop = true)
     {
         w = h = s = 0f;
         baseScale = small = 0;
@@ -1715,11 +2014,16 @@ internal sealed class VoxelRenderer : IDisposable
         baseScale = Math.Max(2, (int)(h / 260f));
         small = Math.Max(2, baseScale - 1);
 
-        // Backdrop + centre panel with accent bars.
-        AddHudSolidRect(0, 0, w, h, new Vector4(0.055f, 0.075f, 0.115f, 1f));
-        AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.085f, 0.11f, 0.165f, 1f));
-        AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.06f + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
-        AddHudSolidRect(w * 0.5f - 360f * s, h * 0.94f - 3f * s, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
+        if (drawBackdrop)
+        {
+            // Translucent scrim + centre panel with accent bars so the rotating game scene stays
+            // visible behind every menu page.
+            AddHudSolidRect(0, 0, w, h, new Vector4(0.02f, 0.03f, 0.06f, 0.18f));
+            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.045f, 0.06f, 0.095f, 0.78f));
+            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.06f, w * 0.5f + 360f * s, h * 0.06f + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
+            AddHudSolidRect(w * 0.5f - 360f * s, h * 0.94f - 3f * s, w * 0.5f + 360f * s, h * 0.94f, new Vector4(0.30f, 0.55f, 0.85f, 0.9f));
+        }
+
         return true;
     }
 
@@ -1736,7 +2040,7 @@ internal sealed class VoxelRenderer : IDisposable
     }
 
     /// <summary>Draws the accumulated HUD overlay as a full-screen pass (identity projection, no depth).</summary>
-    private double EndOverlay(IWindow window)
+    private double EndOverlay(IWindow window, bool clearColor = true)
     {
         if (_gl is null)
             return 0;
@@ -1749,8 +2053,16 @@ internal sealed class VoxelRenderer : IDisposable
         long t0 = Stopwatch.GetTimestamp();
         double Ms(long a, long b) => (b - a) * 1000.0 / Stopwatch.Frequency;
 
-        gl.ClearColor(0.055f, 0.075f, 0.115f, 1f);
-        gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        if (clearColor)
+        {
+            gl.ClearColor(0.055f, 0.075f, 0.115f, 1f);
+            gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        }
+        else
+        {
+            // Main menu: keep the rendered 3D game scene underneath, only reset depth for the HUD pass.
+            gl.Clear(ClearBufferMask.DepthBufferBit);
+        }
         long tClear = Stopwatch.GetTimestamp();
 
         gl.Viewport(0, 0, (uint)size.X, (uint)size.Y);
@@ -1833,15 +2145,6 @@ internal sealed class VoxelRenderer : IDisposable
         AddHudText(status, (w - sw) * 0.5f, y, small, color, shadow: true);
     }
 
-    private void DrawOverlayHints(float w, float h, float s, string hint1, string hint2, int small)
-    {
-        Vector4 color = new(0.75f, 0.78f, 0.85f, 0.95f);
-        float w1 = MeasureText(hint1, small);
-        AddHudText(hint1, (w - w1) * 0.5f, h - 72f * s, small, color, shadow: true);
-        float w2 = MeasureText(hint2, small);
-        AddHudText(hint2, (w - w2) * 0.5f, h - 42f * s, small, color, shadow: true);
-    }
-
     private void DrawBackButton(UiRect rect, bool hovered, float s, int small) =>
         DrawMenuButton(rect, "< BACK", hovered,
             new Vector4(0.20f, 0.22f, 0.30f, 1f), new Vector4(0.30f, 0.34f, 0.46f, 1f), small, s);
@@ -1856,11 +2159,11 @@ internal sealed class VoxelRenderer : IDisposable
         AddHudSolidRect(r.X + r.W + o - t, r.Y - o, r.X + r.W + o, r.Y + r.H + o, color);
     }
 
-    /// <summary>Draws the procedural stone-block logo texture (rows stored top-to-bottom).</summary>
+    /// <summary>Draws the pre-rendered 3D voxel logo texture (FBO origin is bottom-left).</summary>
     private void AddHudLogoQuad(float x, float y, float w, float h)
     {
         int first = _hudVerts.Count / FloatsPerVertex;
-        AddHudQuad(x, y, x + w, y + h, 0f, 1f, 1f, 0f);
+        AddHudQuad(x, y, x + w, y + h, 0f, 0f, 1f, 1f);
         int count = _hudVerts.Count / FloatsPerVertex - first;
         if (count > 0)
             _hudBatches.Add(new HudBatch(Vector4.One, first, count, false, true));
@@ -1869,18 +2172,31 @@ internal sealed class VoxelRenderer : IDisposable
     public void RenderMainMenu(IWindow window, int hoverButton, int selectedButton, string status, bool statusIsError)
     {
         long tStart = Stopwatch.GetTimestamp();
-        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
+        // Main menu draws over the live 3D game scene rendered just before this call.
+        if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small, drawBackdrop: false))
             return;
         long tAfterBegin = Stopwatch.GetTimestamp();
 
-        // Stone-block logo, centred and snapped to whole pixels.
-        float logoW = MathF.Round(560f * s);
-        float logoH = MathF.Round(logoW * GameLogo.Height / GameLogo.Width);
+        // Very light scrim so the HUD stays readable without hiding the arena behind it.
+        AddHudSolidRect(0, 0, w, h, new Vector4(0.02f, 0.03f, 0.06f, 0.16f));
+
+        // 3D voxel word rendered from above into a 2D texture, drawn across the top HUD.
+        float logoW = MathF.Round(MathF.Min(w * 0.92f, 1280f * s));
+        float logoH = MathF.Round(logoW * Logo3D.TextureHeight / Logo3D.TextureWidth);
         float logoX = MathF.Round((w - logoW) * 0.5f);
-        float logoY = MathF.Round(h * 0.12f);
+        float logoY = MathF.Round(h * 0.04f);
         AddHudLogoQuad(logoX, logoY, logoW, logoH);
 
         var layout = MenuLayout.MainMenu(w, h);
+        float pad = 18f * s;
+        float panelX0 = layout.Multiplayer.X - pad;
+        float panelY0 = layout.Multiplayer.Y - pad;
+        float panelX1 = layout.Settings.X + layout.Settings.W + pad;
+        float panelY1 = layout.Settings.Y + layout.Settings.H + pad;
+        AddHudSolidRect(panelX0, panelY0, panelX1, panelY1, new Vector4(0.035f, 0.05f, 0.085f, 0.62f));
+        AddHudSolidRect(panelX0, panelY0, panelX1, panelY0 + 3f * s, new Vector4(0.30f, 0.55f, 0.85f, 0.85f));
+        AddHudSolidRect(panelX0, panelY1 - 3f * s, panelX1, panelY1, new Vector4(0.30f, 0.55f, 0.85f, 0.85f));
+
         bool hl0 = hoverButton == 0 || (hoverButton < 0 && selectedButton == 0);
         bool hl1 = hoverButton == 1 || (hoverButton < 0 && selectedButton == 1);
         bool hl2 = hoverButton == 2 || (hoverButton < 0 && selectedButton == 2);
@@ -1893,9 +2209,8 @@ internal sealed class VoxelRenderer : IDisposable
             new Vector4(0.20f, 0.42f, 0.38f, 1f), new Vector4(0.28f, 0.58f, 0.52f, 1f), baseScale, s);
 
         DrawOverlayStatus(w, h * 0.68f, status, statusIsError, small);
-        DrawOverlayHints(w, h, s, "CLICK A BUTTON  OR UP/DOWN + ENTER", "F11 FULLSCREEN   ESC QUIT", small);
         long tBeforeEnd = Stopwatch.GetTimestamp();
-        double endMs = EndOverlay(window);
+        double endMs = EndOverlay(window, clearColor: false);
         if (LogThisFrame || endMs > 50.0)
         {
             double beginMs = (tAfterBegin - tStart) * 1000.0 / Stopwatch.Frequency;
@@ -1925,10 +2240,7 @@ internal sealed class VoxelRenderer : IDisposable
             new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
 
         DrawOverlayStatus(w, h * 0.72f, status, statusIsError, small);
-        DrawOverlayHints(w, h, s,
-            "TYPE TO EDIT THE FOCUSED FIELD  TAB SWITCH FIELD  BACKSPACE DELETE",
-            "CLICK A BUTTON  ENTER JOIN  F1 HOST  ESC BACK  F11 FULLSCREEN", small);
-        EndOverlay(window);
+        EndOverlay(window, clearColor: false);
     }
 
     public void RenderSinglePlayerMenu(IWindow window, int selectedLevel, int hoverLevel, int hoverButton, string status, bool statusIsError)
@@ -1962,10 +2274,7 @@ internal sealed class VoxelRenderer : IDisposable
             new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
 
         DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
-        DrawOverlayHints(w, h, s,
-            "LEFT/RIGHT OR CLICK LEVEL  ENTER START  ESC BACK",
-            "F11 FULLSCREEN", small);
-        EndOverlay(window);
+        EndOverlay(window, clearColor: false);
     }
 
     public void RenderSettingsMenu(
@@ -2039,10 +2348,7 @@ internal sealed class VoxelRenderer : IDisposable
             new Vector4(0.20f, 0.22f, 0.30f, 1f), new Vector4(0.30f, 0.34f, 0.46f, 1f), baseScale, s);
 
         DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
-        DrawOverlayHints(w, h, s,
-            "UP/DOWN SELECT  LEFT/RIGHT CHANGE  ENTER TOGGLE  ESC BACK",
-            "F11 TOGGLE FULLSCREEN (WORKS IN GAME TOO)", small);
-        EndOverlay(window);
+        EndOverlay(window, clearColor: false);
     }
 
     // ------------------------------------------------------------------ post-match stats screen
@@ -2137,13 +2443,10 @@ internal sealed class VoxelRenderer : IDisposable
             rowY += rowStep;
         }
 
-        // Back button + hint.
+        // Back button.
         UiRect backRect = MenuLayout.StatsBackButton(w, h);
         DrawMenuButton(backRect, "BACK TO MENU", hoverBack,
             new Vector4(0.16f, 0.36f, 0.62f, 1f), new Vector4(0.24f, 0.50f, 0.82f, 1f), baseScale, s);
-        string hint = "CLICK BACK TO MENU OR PRESS ENTER";
-        float hintW = MeasureText(hint, small);
-        AddHudText(hint, (w - hintW) * 0.5f, h - 44f * s, small, new Vector4(0.75f, 0.78f, 0.85f, 0.95f), shadow: true);
 
         // Draw overlay with the HUD pipeline.
         gl.ClearColor(0.055f, 0.075f, 0.115f, 1f);
@@ -2339,6 +2642,31 @@ internal sealed class VoxelRenderer : IDisposable
         }
     }
 
+    /// <summary>Single-batch silhouette pass of the gem sprite at a larger pixel size for a soft pixel halo.</summary>
+    private void AddHudGemGlow(string[] pattern, float x, float y, float pixel, Vector4 tint)
+    {
+        int first = _hudVerts.Count / FloatsPerVertex;
+        var (u0, v0, u1, v1) = PixelFont.WhiteUv();
+
+        for (int row = 0; row < pattern.Length; row++)
+        {
+            string line = pattern[row];
+            for (int col = 0; col < line.Length; col++)
+            {
+                if (line[col] == '.')
+                    continue;
+
+                float px0 = x + col * pixel;
+                float py0 = y + row * pixel;
+                AddHudQuad(px0, py0, px0 + pixel, py0 + pixel, u0, v0, u1, v1);
+            }
+        }
+
+        int count = _hudVerts.Count / FloatsPerVertex - first;
+        if (count > 0)
+            _hudBatches.Add(new HudBatch(tint, first, count, false));
+    }
+
     private void AddHudQuad(float px0, float py0, float px1, float py1, float u0, float v0, float u1, float v1)
     {
         float nx0 = 2f * px0 / _fbW - 1f;
@@ -2468,91 +2796,190 @@ internal sealed class VoxelRenderer : IDisposable
         vbo = gl.GenBuffer();
         gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
 
-        const int stride = 7 * sizeof(float); // pos(3) + rgba(4)
+        const int stride = 10 * sizeof(float); // pos(3) + rgba(4) + uv(2) + kind(1)
         unsafe
         {
             gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
             gl.VertexAttribPointer(1, 4, VertexAttribPointerType.Float, false, stride, (void*)(3 * sizeof(float)));
+            gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)(7 * sizeof(float)));
+            gl.VertexAttribPointer(3, 1, VertexAttribPointerType.Float, false, stride, (void*)(9 * sizeof(float)));
         }
 
         gl.EnableVertexAttribArray(0);
         gl.EnableVertexAttribArray(1);
+        gl.EnableVertexAttribArray(2);
+        gl.EnableVertexAttribArray(3);
         gl.BindVertexArray(0);
     }
 
-    /// <summary>Draws camera-facing colored particle quads with alpha blending, no depth write.</summary>
-    private void RenderParticles(GL gl, IReadOnlyList<Particle> particles, Matrix4x4 viewProjection, Vector3 forward)
+    private const int ParticleFloatsPerVertex = 10;
+
+    /// <summary>
+    /// Draws shaped particle quads: alpha-blended smoke and solid debris first, then
+    /// additive sparks, streaks, shockwave rings and ambient motes. No depth write.
+    /// </summary>
+    private void RenderParticles(GL gl, IReadOnlyList<Particle> particles, Matrix4x4 viewProjection, Vector3 forward, Vector3 eye, float time)
     {
         Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
         Vector3 up = Vector3.Cross(right, forward);
+        Vector3 flatRight = Vector3.Normalize(new Vector3(right.X, 0f, right.Z));
+        Vector3 flatForward = new(flatRight.Z, 0f, -flatRight.X);
 
-        _particleVerts.Clear();
-        const int floatsPerVertex = 7;
+        _particleVertsAlpha.Clear();
+        _particleVertsAdd.Clear();
 
-        foreach (Particle p in particles)
+        for (int i = 0; i < particles.Count; i++)
         {
+            Particle p = particles[i];
             float t = Math.Clamp(p.Life / p.MaxLife, 0f, 1f);
             Vector4 color = Vector4.Lerp(p.ColorEnd, p.ColorStart, t);
-            float size = p.Size * (0.35f + 0.65f * MathF.Sqrt(t));
+            float kind = (float)p.Kind;
 
-            Vector3 r = right * size;
-            Vector3 u = up * size;
-            Vector3 bl = p.Position - r - u;
-            Vector3 br = p.Position + r - u;
-            Vector3 tr = p.Position + r + u;
-            Vector3 tl = p.Position - r + u;
+            switch (p.Kind)
+            {
+                case ParticleKind.Spark:
+                {
+                    float size = p.Size * (0.35f + 0.65f * MathF.Sqrt(t));
+                    EmitBillboard(_particleVertsAdd, p.Position, right, up, size, p.Rotation, color, kind);
+                    break;
+                }
 
-            PushParticleVertex(bl, color);
-            PushParticleVertex(br, color);
-            PushParticleVertex(tr, color);
-            PushParticleVertex(bl, color);
-            PushParticleVertex(tr, color);
-            PushParticleVertex(tl, color);
+                case ParticleKind.Mote:
+                {
+                    // Ambient motes and ore halos grow gently while fading out.
+                    float size = p.EndSize + (p.Size - p.EndSize) * t;
+                    EmitBillboard(_particleVertsAdd, p.Position, right, up, size, p.Rotation, color, kind);
+                    break;
+                }
 
-            // Bright white core for a punchier, more obvious spark.
-            float core = size * 0.45f;
-            Vector4 coreColor = new(1f, 1f, 1f, color.W * 0.85f);
-            Vector3 cr = right * core;
-            Vector3 cu = up * core;
-            Vector3 cbl = p.Position - cr - cu;
-            Vector3 cbr = p.Position + cr - cu;
-            Vector3 ctr = p.Position + cr + cu;
-            Vector3 ctl = p.Position - cr + cu;
+                case ParticleKind.Smoke:
+                {
+                    float size = p.Size + (p.EndSize - p.Size) * (1f - t);
+                    EmitBillboard(_particleVertsAlpha, p.Position, right, up, size, p.Rotation, color, kind);
+                    break;
+                }
 
-            PushParticleVertex(cbl, coreColor);
-            PushParticleVertex(cbr, coreColor);
-            PushParticleVertex(ctr, coreColor);
-            PushParticleVertex(cbl, coreColor);
-            PushParticleVertex(ctr, coreColor);
-            PushParticleVertex(ctl, coreColor);
+                case ParticleKind.Debris:
+                {
+                    float size = p.EndSize + (p.Size - p.EndSize) * t;
+                    EmitBillboard(_particleVertsAlpha, p.Position, right, up, size, p.Rotation, color, kind);
+                    break;
+                }
+
+                case ParticleKind.Ring:
+                {
+                    float radius = p.Size + (p.EndSize - p.Size) * (1f - t);
+                    Vector3 rr = flatRight * radius;
+                    Vector3 ff = flatForward * radius;
+                    Vector3 c = p.Position;
+                    EmitParticleQuad(_particleVertsAdd,
+                        c - rr - ff, c + rr - ff, c + rr + ff, c - rr + ff,
+                        color, kind);
+                    break;
+                }
+
+                case ParticleKind.Streak:
+                {
+                    float speed = p.Velocity.Length();
+                    Vector3 dir = speed > 0.01f ? p.Velocity / speed : Vector3.UnitY;
+                    Vector2 screenDir = new(Vector3.Dot(dir, right), Vector3.Dot(dir, up));
+                    if (screenDir.LengthSquared() < 1e-4f)
+                        break;
+                    screenDir = Vector2.Normalize(screenDir);
+                    Vector3 along = right * screenDir.X + up * screenDir.Y;
+                    Vector3 across = -right * screenDir.Y + up * screenDir.X;
+
+                    float width = p.EndSize + (p.Size - p.EndSize) * t;
+                    float length = width * (3.0f + MathF.Min(speed * 2.6f, 14f));
+                    Vector3 c = p.Position;
+                    Vector3 tail = c - along * (length * 0.5f);
+                    Vector3 head = c + along * (length * 0.5f);
+                    Vector3 aw = across * width;
+                    Vector3 t0 = tail - aw, t1 = tail + aw;
+                    Vector3 h0 = head - aw, h1 = head + aw;
+                    // uv.x runs along the streak (0 tail -> 1 head), uv.y across it.
+                    PushParticleVertex(_particleVertsAdd, t0, color, 0f, 0f, kind);
+                    PushParticleVertex(_particleVertsAdd, t1, color, 0f, 1f, kind);
+                    PushParticleVertex(_particleVertsAdd, h1, color, 1f, 1f, kind);
+                    PushParticleVertex(_particleVertsAdd, t0, color, 0f, 0f, kind);
+                    PushParticleVertex(_particleVertsAdd, h1, color, 1f, 1f, kind);
+                    PushParticleVertex(_particleVertsAdd, h0, color, 1f, 0f, kind);
+                    break;
+                }
+            }
         }
 
-        if (_particleVerts.Count == 0)
+        if (_particleVertsAlpha.Count == 0 && _particleVertsAdd.Count == 0)
             return;
-
-        UploadList(gl, _particleVbo, _particleVerts);
 
         gl.UseProgram(_particleProgram);
         SetMatrixUniform(gl, _uParticleViewProj, viewProjection);
         gl.BindVertexArray(_particleVao);
         gl.Enable(EnableCap.Blend);
-        gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         gl.Disable(EnableCap.CullFace);
         gl.DepthMask(false);
-        gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_particleVerts.Count / floatsPerVertex));
+
+        if (_particleVertsAlpha.Count > 0)
+        {
+            UploadList(gl, _particleVbo, _particleVertsAlpha);
+            gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_particleVertsAlpha.Count / ParticleFloatsPerVertex));
+        }
+
+        if (_particleVertsAdd.Count > 0)
+        {
+            UploadList(gl, _particleVbo, _particleVertsAdd);
+            gl.BlendFunc(BlendingFactor.One, BlendingFactor.One);
+            gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)(_particleVertsAdd.Count / ParticleFloatsPerVertex));
+        }
+
         gl.DepthMask(true);
         gl.Enable(EnableCap.CullFace);
+        gl.Disable(EnableCap.Blend);
     }
 
-    private void PushParticleVertex(Vector3 position, Vector4 color)
+    private void EmitBillboard(List<float> target, Vector3 center, Vector3 right, Vector3 up, float size, float rotation, Vector4 color, float kind)
     {
-        _particleVerts.Add(position.X);
-        _particleVerts.Add(position.Y);
-        _particleVerts.Add(position.Z);
-        _particleVerts.Add(color.X);
-        _particleVerts.Add(color.Y);
-        _particleVerts.Add(color.Z);
-        _particleVerts.Add(color.W);
+        Vector3 r = right, u = up;
+        if (rotation != 0f)
+        {
+            float c = MathF.Cos(rotation), s = MathF.Sin(rotation);
+            r = right * c + up * s;
+            u = -right * s + up * c;
+        }
+
+        r *= size;
+        u *= size;
+        Vector3 bl = center - r - u;
+        Vector3 br = center + r - u;
+        Vector3 tr = center + r + u;
+        Vector3 tl = center - r + u;
+        EmitParticleQuad(target, bl, br, tr, tl, color, kind);
+    }
+
+    private void EmitParticleQuad(List<float> target, Vector3 bl, Vector3 br, Vector3 tr, Vector3 tl, Vector4 color, float kind)
+    {
+        PushParticleVertex(target, bl, color, 0f, 0f, kind);
+        PushParticleVertex(target, br, color, 1f, 0f, kind);
+        PushParticleVertex(target, tr, color, 1f, 1f, kind);
+
+        PushParticleVertex(target, bl, color, 0f, 0f, kind);
+        PushParticleVertex(target, tr, color, 1f, 1f, kind);
+        PushParticleVertex(target, tl, color, 0f, 1f, kind);
+    }
+
+    private static void PushParticleVertex(List<float> target, Vector3 position, Vector4 color, float u, float v, float kind)
+    {
+        target.Add(position.X);
+        target.Add(position.Y);
+        target.Add(position.Z);
+        target.Add(color.X);
+        target.Add(color.Y);
+        target.Add(color.Z);
+        target.Add(color.W);
+        target.Add(u);
+        target.Add(v);
+        target.Add(kind);
     }
 
     private static void CreateVertexArray(GL gl, out uint vao, out uint vbo)
@@ -2810,10 +3237,13 @@ internal sealed class VoxelRenderer : IDisposable
         GL gl = _gl;
         try
         {
+            ReleasePost(gl);
             DeleteIfSet(gl.DeleteTexture, _blockTexture);
+            DeleteIfSet(gl.DeleteTexture, _cloudMapTexture);
             DeleteIfSet(gl.DeleteTexture, _fontTexture);
             DeleteIfSet(gl.DeleteTexture, _iconTexture);
-            DeleteIfSet(gl.DeleteTexture, _logoTexture);
+            _logo3D?.Dispose();
+            _logo3D = null;
             DeleteIfSet(gl.DeleteTexture, _shadowTexture);
             DeleteIfSet(gl.DeleteFramebuffer, _shadowFbo);
             DeleteIfSet(gl.DeleteBuffer, _blockVbo);
@@ -2833,7 +3263,8 @@ internal sealed class VoxelRenderer : IDisposable
             ClientLog.Write($"[renderer] ReleaseGlResources warning: {ex.GetType().Name}: {ex.Message}");
         }
 
-        _blockTexture = _fontTexture = _iconTexture = _logoTexture = _shadowTexture = 0;
+        _blockTexture = _cloudMapTexture = _fontTexture = _iconTexture = _logoTexture = _shadowTexture = 0;
+        _logo3D = null;
         _shadowFbo = 0;
         _blockVbo = _highlightVbo = _hudVbo = _particleVbo = 0;
         _blockVao = _highlightVao = _hudVao = _particleVao = 0;
@@ -2858,6 +3289,8 @@ internal sealed class VoxelRenderer : IDisposable
         layout (location = 2) in vec2 aUv;
 
         uniform mat4 uViewProj;
+        uniform float uTime;
+        uniform float uWind;
 
         out vec3 vNormal;
         out vec2 vUv;
@@ -2865,10 +3298,26 @@ internal sealed class VoxelRenderer : IDisposable
 
         void main()
         {
+            vec3 pos = aPos;
+            // Cut-out foliage tiles (grass tufts, flowers) sway gently in the wind.
+            if (uWind > 0.5)
+            {
+                vec2 cell = floor(aUv * 4.0);
+                int tileIndex = int(cell.y * 4.0 + cell.x + 0.5);
+                if (tileIndex >= 9)
+                {
+                    float h = clamp(pos.y / 0.42, 0.0, 1.0);
+                    float sway = h * h;
+                    float phase = pos.x * 1.35 + pos.z * 1.75;
+                    pos.x += (sin(uTime * 2.1 + phase) * 0.060 + sin(uTime * 4.3 + phase * 1.7) * 0.020) * sway;
+                    pos.z += (cos(uTime * 1.7 + phase * 0.8) * 0.045 + cos(uTime * 3.7 + phase * 1.3) * 0.016) * sway;
+                }
+            }
+
             vNormal = aNormal;
             vUv = aUv;
-            vWorldPos = aPos;
-            gl_Position = uViewProj * vec4(aPos, 1.0);
+            vWorldPos = pos;
+            gl_Position = uViewProj * vec4(pos, 1.0);
         }
         """;
 
@@ -2883,26 +3332,53 @@ internal sealed class VoxelRenderer : IDisposable
         uniform mat4 uLightViewProj;
         uniform vec4 uTint;
         uniform float uEmissive;
+        uniform vec3 uCamPos;
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform sampler2D uCloudMap;
 
         out vec4 FragColor;
 
         void main()
         {
             vec4 tex = texture(uAtlas, vUv);
-            vec3 n = normalize(vNormal);
-            vec3 lightDir = normalize(vec3(0.45, 1.0, 0.35));
-            float diffuse = max(dot(n, lightDir), 0.0);
+            vec3 albedo = tex.rgb * uTint.rgb;
+            if (uEmissive > 0.5)
+            {
+                FragColor = vec4(albedo, tex.a * uTint.a);
+                return;
+            }
+            // Alpha-test cut-out foliage (grass tufts, flowers).
+            if (tex.a < 0.5)
+                discard;
 
+            vec3 N = normalize(vNormal);
+            vec3 L = normalize(vec3(0.62, 0.66, 0.40));
+            vec3 V = normalize(uCamPos - vWorldPos);
+            float NdotL = max(dot(N, L), 0.0);
+
+            // Material lookup from the 4x4 atlas cell: polished pieces, glinting ore, matte terrain.
+            vec2 cell = floor(vUv * 4.0);
+            int tileIndex = int(cell.y * 4.0 + cell.x + 0.5);
+            float specStrength = 0.10;
+            float shininess = 24.0;
+            float rimStrength = 0.10;
+            if (tileIndex == 4 || tileIndex == 5) { specStrength = 0.42; shininess = 64.0; rimStrength = 0.40; }
+            else if (tileIndex == 3) { specStrength = 0.95; shininess = 76.0; rimStrength = 0.30; }
+            else if (tileIndex == 8) { specStrength = 0.0; shininess = 16.0; rimStrength = 0.0; }
+            else if (tileIndex >= 9) { specStrength = 0.0; shininess = 16.0; rimStrength = 0.15; }
+
+            // Soft PCF shadow map.
             float shadow = 1.0;
-            if (uEmissive < 0.5 && diffuse > 0.0)
+            if (NdotL > 0.0)
             {
                 vec4 lightSpace = uLightViewProj * vec4(vWorldPos, 1.0);
                 vec3 proj = lightSpace.xyz / lightSpace.w * 0.5 + 0.5;
                 if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z < 1.0)
                 {
-                    float bias = max(0.0009 * (1.0 - diffuse), 0.00035);
+                    float bias = max(0.0009 * (1.0 - NdotL), 0.00035);
                     float litCount = 0.0;
-                    vec2 texel = vec2(1.0 / 2048.0);
+                    vec2 texel = vec2(1.0 / 2048.0) * 1.25;
                     for (int x = -1; x <= 1; x++)
                     {
                         for (int y = -1; y <= 1; y++)
@@ -2915,26 +3391,70 @@ internal sealed class VoxelRenderer : IDisposable
                 }
             }
 
-            float shade = 0.42 + 0.58 * diffuse * shadow;
-            float lit = mix(shade, 1.0, uEmissive);
-            FragColor = vec4(tex.rgb * uTint.rgb * lit, tex.a * uTint.a);
+            // Slow drifting cloud shadows across the arena (one tap from the precomputed cloud map).
+            float cloudShade = texture(uCloudMap, vWorldPos.xz * 0.045 + vec2(uTime * 0.0075, uTime * 0.0038)).r;
+            float cloudShadow = smoothstep(0.52, 0.76, cloudShade);
+            float sunVis = shadow * mix(1.0, 0.82, cloudShadow);
+
+            // Hemisphere ambient: cool sky from above, warm bounce from the ground.
+            float hemi = 0.5 + 0.5 * N.y;
+            vec3 ambient = mix(vec3(0.52, 0.47, 0.42), vec3(0.54, 0.66, 0.88), hemi) * 0.52;
+            vec3 sunColor = vec3(1.08, 1.00, 0.86);
+            vec3 diffuse = sunColor * NdotL * sunVis * 0.70;
+
+            // Blinn-Phong specular for polished piece stone and glinting ore.
+            vec3 H = normalize(L + V);
+            float spec = pow(max(dot(N, H), 0.0), shininess) * specStrength * sunVis * step(0.001, NdotL);
+
+            // Fresnel rim light from the sky (also helps black pieces read against dark rock).
+            float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+            vec3 rim = vec3(0.58, 0.74, 1.0) * fres * rimStrength * (0.35 + 0.65 * shadow);
+
+            // Exposed diamond pixels on ore patches glow bright enough to bloom, twinkling
+            // and pulsing; a faint cyan wash charges the whole mineral block.
+            vec3 emissive = vec3(0.0);
+            if (tileIndex == 3)
+            {
+                float oreMask = smoothstep(0.18, 0.50, tex.b - tex.r);
+                float twinkle = 0.55 + 0.45 * sin(uTime * 2.6 + dot(vWorldPos, vec3(7.0, 3.0, 5.0)));
+                float aura = 0.75 + 0.25 * sin(uTime * 1.8 + vWorldPos.x * 0.8 + vWorldPos.z * 0.65);
+                emissive = vec3(0.32, 0.98, 1.10) * oreMask * (1.15 + 0.95 * twinkle) * aura;
+                emissive += vec3(0.035, 0.12, 0.15) * (0.6 + 0.4 * aura);
+            }
+
+            vec3 color = albedo * (ambient + diffuse) + sunColor * spec + rim * (0.35 + 0.65 * albedo) + emissive;
+
+            // Distance fog blends the far edge of the floor into the horizon.
+            float dist = length(vWorldPos - uCamPos);
+            float fog = smoothstep(17.0, 44.0, dist);
+            color = mix(color, uFogColor, fog * 0.72);
+
+            FragColor = vec4(color, tex.a * uTint.a);
         }
         """;
 
     private const string ShadowVertexShaderSource = """
         #version 330 core
         layout (location = 0) in vec3 aPos;
+        layout (location = 2) in vec2 aUv;
         uniform mat4 uViewProj;
+        out vec2 vUv;
         void main()
         {
+            vUv = aUv;
             gl_Position = uViewProj * vec4(aPos, 1.0);
         }
         """;
 
     private const string ShadowFragmentShaderSource = """
         #version 330 core
+        in vec2 vUv;
+        uniform sampler2D uAtlas;
         void main()
         {
+            // Alpha-test cut-out foliage so grass tufts and flowers cast their real pixel shape.
+            if (texture(uAtlas, vUv).a < 0.5)
+                discard;
         }
         """;
 
@@ -2942,11 +3462,17 @@ internal sealed class VoxelRenderer : IDisposable
         #version 330 core
         layout (location = 0) in vec3 aPos;
         layout (location = 1) in vec4 aColor;
+        layout (location = 2) in vec2 aUv;
+        layout (location = 3) in float aKind;
         uniform mat4 uViewProj;
         out vec4 vColor;
+        out vec2 vUv;
+        out float vKind;
         void main()
         {
             vColor = aColor;
+            vUv = aUv;
+            vKind = aKind;
             gl_Position = uViewProj * vec4(aPos, 1.0);
         }
         """;
@@ -2954,10 +3480,96 @@ internal sealed class VoxelRenderer : IDisposable
     private const string ParticleFragmentShaderSource = """
         #version 330 core
         in vec4 vColor;
+        in vec2 vUv;
+        in float vKind;
         out vec4 FragColor;
+
+        float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+        float vnoise(vec2 p)
+        {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+                       mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        float fbm3(vec2 p)
+        {
+            float v = 0.0;
+            float a = 0.5;
+            for (int i = 0; i < 3; i++)
+            {
+                v += a * vnoise(p);
+                p = p * 2.03 + vec2(13.1, 7.7);
+                a *= 0.5;
+            }
+            return v;
+        }
+
         void main()
         {
-            FragColor = vColor;
+            vec2 uv = vUv;
+            if (vKind < 0.5)
+            {
+                // Spark: additive soft glow with a hot white core.
+                vec2 c = uv * 2.0 - 1.0;
+                float d = length(c);
+                if (d > 1.0) discard;
+                float glow = smoothstep(1.0, 0.0, d);
+                glow *= glow;
+                float core = smoothstep(0.55, 0.0, d);
+                vec3 col = mix(vColor.rgb, vec3(1.6, 1.6, 1.5), core * 0.55);
+                float a = glow * vColor.a;
+                FragColor = vec4(col * a, a);
+            }
+            else if (vKind < 1.5)
+            {
+                // Smoke / dust: noise-modulated soft puff (alpha blended).
+                vec2 c = uv * 2.0 - 1.0;
+                float d = length(c);
+                if (d > 1.0) discard;
+                float n = fbm3(uv * 3.4);
+                float a = smoothstep(1.0, 0.12, d) * (0.5 + 0.5 * n) * vColor.a;
+                FragColor = vec4(vColor.rgb, clamp(a, 0.0, 1.0));
+            }
+            else if (vKind < 2.5)
+            {
+                // Debris: solid rotating voxel chip with a lit top-left edge.
+                vec2 c = abs(uv * 2.0 - 1.0);
+                if (c.x > 0.9 || c.y > 0.9) discard;
+                float shade = 0.70 + 0.38 * (1.0 - uv.y) + 0.10 * (1.0 - uv.x);
+                FragColor = vec4(vColor.rgb * shade, vColor.a);
+            }
+            else if (vKind < 3.5)
+            {
+                // Ground shockwave ring (additive).
+                vec2 c = uv * 2.0 - 1.0;
+                float d = length(c);
+                float band = smoothstep(0.66, 0.88, d) * (1.0 - smoothstep(0.92, 1.0, d));
+                float a = band * vColor.a;
+                FragColor = vec4(vColor.rgb * a, a);
+            }
+            else if (vKind < 4.5)
+            {
+                // Velocity-aligned streak (additive).
+                float across = abs(uv.y * 2.0 - 1.0);
+                float along = uv.x;
+                float a = pow(max(1.0 - across, 0.0), 1.8) * smoothstep(0.0, 0.2, along) * (1.0 - smoothstep(0.72, 1.0, along));
+                a *= vColor.a;
+                vec3 col = mix(vColor.rgb, vec3(1.5, 1.5, 1.4), 0.35 * (1.0 - across));
+                FragColor = vec4(col * a, a);
+            }
+            else
+            {
+                // Ambient mote: tiny soft additive dot.
+                vec2 c = uv * 2.0 - 1.0;
+                float d = length(c);
+                if (d > 1.0) discard;
+                float glow = smoothstep(1.0, 0.0, d);
+                glow *= glow;
+                float a = glow * vColor.a;
+                FragColor = vec4(vColor.rgb * a, a);
+            }
         }
         """;
 }

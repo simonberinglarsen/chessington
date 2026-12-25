@@ -9,15 +9,15 @@ You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the
 ## Features
 
 - **First-person player** — WASD + mouse look, sprint, gravity and jumping (you can hop up onto 1-block-high mineral patches and pawns)
-- **Voxel arena** — 14×14 walkable floor, 8×8 board centered, procedurally generated 16×16 pixel textures (no asset files)
+- **Voxel arena** — 14×14 walkable floor, 8×8 board centered, procedurally generated 16×16 pixel textures (no asset files), wind-swayed grass tufts and scattered red/yellow/blue pixel flowers on the outer ring, and cyan-glowing mineral patches
 - **Sculpted 3D pieces** — lathed pawn/rook/bishop/queen (ball finials, crenellated tower, mitre with slash), lofted swept-spine knight with mane, ears and eyes
 - **Mining economy** — pawns BFS-pathfind to a tile adjacent to a mineral patch, mine, haul the mineral home, repeat; patches are 1×1×1 blocks that lose 25% height per mineral
 - **Chess movement** — knights jump in L-shapes; bishops/rooks/queens slide fast (14 tiles/s) and are blocked by minerals and every piece; landing on an enemy captures it; only one piece per square; every piece and pawn is confined to the 8×8 board (the outer grass ring is for the first-person player only)
 - **Click-to-command RTS controls** — thick white hover boxes, yellow selection box, green/red destination square, 5-slot hotbar with smooth shaded piece icons (scroll wheel / 1–5 to select, right-click to buy)
-- **Look & feel** — real-time shadow mapping (PCF), additive-looking spark particles with white cores, mining squash-and-stretch animation, capture bursts, HUD with gem row, reserve bar and stats screen
+- **Look & feel** — real-time shadow mapping (PCF), smooth-shaded polished pieces with specular highlights and rim light, gradient sky with drifting voxel clouds and a cloud sea below, HDR bloom, god rays, vignette and FXAA, shaped particle effects (slide dust, knight-landing rings, debris, shockwave capture bursts, purchase/deposit sparkles, ambient motes), camera shake on captures, mining squash-and-stretch animation, HUD with glowing gem row, reserve bar and stats screen
 - **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen
 - **Single player vs CPU** — **SINGLE PLAYER** → level **EASY / MEDIUM / HARD** → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
-- **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity and field of view; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. The main menu shows a procedural Minecraft-style stone-block **CHESSINGTON** logo built at startup
+- **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity and field of view; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. Every menu page renders the live 3D arena behind it with the camera slowly orbiting the board; the main menu shows a Minecraft-style voxel **CHESSINGTON** logo (3D block letters rendered from above into a 2D texture) above MULTIPLAYER / SINGLE PLAYER / SETTINGS button bars centred over the arena
 - **Offline bot arena** — the same AI brain can self-play matches headless as fast as the CPU allows, to test and tune strategies
 
 | Menu | Stats |
@@ -140,6 +140,7 @@ dotnet run --project src/Chessington.Client -- --host          # create a real g
 dotnet run --project src/Chessington.Client -- --cpu [--cpu-level easy|normal|hard]   # single player vs CPU
 dotnet run --project src/Chessington.Client -- --connect 127.0.0.1:25000
 dotnet run --project src/Chessington.Client -- --shot out.bmp [--demo|--menu|--stats|--fx] [--cam x z yaw pitch]
+dotnet run --project src/Chessington.Client -- --cpu --profile       # log per-frame render phase timings for FPS checks
 ```
 
 ### Bot / CPU opponent

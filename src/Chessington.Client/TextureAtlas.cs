@@ -12,6 +12,10 @@ internal enum BlockTexture
     GrassSide = 6,
     StoneSide = 7,
     Solid = 8,
+    GrassBlade = 9,
+    FlowerRed = 10,
+    FlowerYellow = 11,
+    FlowerBlue = 12,
 }
 
 /// <summary>
@@ -29,11 +33,10 @@ internal static class TextureAtlas
     {
         var data = new byte[Width * Height * 4];
 
+        // Painted pixels are written opaque by Put(); cut-out foliage tiles simply leave the
+        // remaining pixels fully transparent (alpha 0), which the world shader alpha-tests.
         for (int i = 0; i < Columns * Rows; i++)
             PaintTile((BlockTexture)i, data);
-
-        for (int i = 3; i < data.Length; i += 4)
-            data[i] = 255;
 
         return data;
     }
@@ -58,6 +61,18 @@ internal static class TextureAtlas
         int ox = (index % Columns) * TileSize;
         int oy = (index / Columns) * TileSize;
         var rng = new Random(7919 + index * 131);
+
+        if (texture == BlockTexture.GrassBlade)
+        {
+            PaintGrassBlade(data, ox, oy);
+            return;
+        }
+
+        if (texture is BlockTexture.FlowerRed or BlockTexture.FlowerYellow or BlockTexture.FlowerBlue)
+        {
+            PaintFlower(texture, data, ox, oy);
+            return;
+        }
 
         for (int y = 0; y < TileSize; y++)
         {
@@ -115,8 +130,8 @@ internal static class TextureAtlas
             case BlockTexture.BlackWool:
                 n = rng.Next(-6, 7);
                 if (rng.Next(0, 7) == 0)
-                    n += 9;
-                return (44 + n, 44 + n, 49 + n);
+                    n += 13;
+                return (58 + n, 62 + n, 77 + n);
 
             case BlockTexture.GrassSide:
             {
@@ -180,6 +195,135 @@ internal static class TextureAtlas
             return;
 
         Put(data, ox + x, oy + y, r, g, b);
+    }
+
+    /// <summary>Writes one opaque pixel inside a 16x16 tile (x/y are tile-local, y=0 is the bottom).</summary>
+    private static void TilePixel(byte[] data, int ox, int oy, int x, int y, int r, int g, int b)
+    {
+        if (x < 0 || y < 0 || x >= TileSize || y >= TileSize)
+            return;
+        Put(data, ox + x, oy + y, r, g, b);
+    }
+
+    /// <summary>Cut-out tuft of grass blades growing upwards from the bottom of the tile.</summary>
+    private static void PaintGrassBlade(byte[] data, int ox, int oy)
+    {
+        (int X, int Height, int Lean, int Shade)[] blades =
+        {
+            (2, 8, 0, 0),
+            (4, 12, 1, 1),
+            (6, 9, 0, 2),
+            (8, 15, -1, 1),
+            (10, 11, 1, 0),
+            (12, 13, 0, 2),
+            (14, 8, -1, 1),
+        };
+
+        foreach (var (bx, height, lean, shade) in blades)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                float t = height > 1 ? (float)y / (height - 1) : 0f;
+                int x = bx + (y * lean) / 5;
+                (int r, int g, int b) = shade switch
+                {
+                    0 => ((int)(52 + 44 * t), (int)(112 + 54 * t), (int)(36 + 22 * t)),
+                    2 => ((int)(82 + 66 * t), (int)(146 + 62 * t), (int)(48 + 34 * t)),
+                    _ => ((int)(64 + 52 * t), (int)(128 + 58 * t), (int)(42 + 26 * t)),
+                };
+                TilePixel(data, ox, oy, x, y, r, g, b);
+
+                // Thicker base so the tuft reads as rooted in the ground.
+                if (y < 2)
+                    TilePixel(data, ox, oy, x + 1, y, r - 10, g - 14, b - 6);
+            }
+        }
+    }
+
+    /// <summary>Cut-out pixel flower: green stem + leaves and a coloured petal head.</summary>
+    private static void PaintFlower(BlockTexture texture, byte[] data, int ox, int oy)
+    {
+        // Stem (bottom to the head) and two small leaves.
+        int stemTop = texture == BlockTexture.FlowerRed ? 10 : 8;
+        for (int y = 0; y < stemTop; y++)
+        {
+            int c = y % 3 == 0 ? -14 : 0;
+            TilePixel(data, ox, oy, 7, y, 62 + c, 132 + c, 44 + c / 2);
+        }
+        TilePixel(data, ox, oy, 5, 4, 84, 158, 52);
+        TilePixel(data, ox, oy, 6, 4, 68, 140, 46);
+        TilePixel(data, ox, oy, 9, 5, 84, 158, 52);
+        TilePixel(data, ox, oy, 10, 5, 68, 140, 46);
+        TilePixel(data, ox, oy, 9, 4, 96, 170, 58);
+
+        void Petal(int x, int y, int r, int g, int b) => TilePixel(data, ox, oy, x, y, r, g, b);
+
+        if (texture == BlockTexture.FlowerRed)
+        {
+            // Poppy: red petals with a dark eye.
+            int[] rows = { -2, -1, 0, 1, 2 };
+            foreach (int dy in rows)
+            {
+                int half = dy == 1 || dy == -1 ? 3 : 2;
+                for (int dx = -half; dx <= half; dx++)
+                {
+                    if ((dy == 1 || dy == -1) && Math.Abs(dx) == 3) continue;
+                    bool bright = dy == 1 && dx <= 0;
+                    bool dark = dy == -1 || dx == half;
+                    Petal(7 + dx, 11 + dy,
+                        bright ? 255 : dark ? 176 : 232,
+                        bright ? 96 : dark ? 34 : 48,
+                        bright ? 84 : dark ? 44 : 54);
+                }
+            }
+            Petal(7, 11, 62, 22, 30);
+            Petal(8, 11, 62, 22, 30);
+            Petal(7, 12, 84, 30, 34);
+            Petal(6, 13, 255, 140, 120);
+        }
+        else if (texture == BlockTexture.FlowerYellow)
+        {
+            // Dandelion: sunny yellow cluster.
+            for (int dy = -2; dy <= 2; dy++)
+            {
+                int half = Math.Abs(dy) == 2 ? 2 : 3;
+                for (int dx = -half; dx <= half; dx++)
+                {
+                    if (Math.Abs(dy) == 2 && Math.Abs(dx) == 2) continue;
+                    bool bright = dy >= 1 && dx <= 0;
+                    bool dark = dy <= -1 || dx == half;
+                    Petal(7 + dx, 10 + dy,
+                        bright ? 255 : dark ? 206 : 246,
+                        bright ? 236 : dark ? 158 : 204,
+                        bright ? 96 : dark ? 34 : 62);
+                }
+            }
+            Petal(7, 10, 214, 150, 32);
+            Petal(8, 10, 214, 150, 32);
+            Petal(6, 11, 255, 246, 150);
+        }
+        else
+        {
+            // Cornflower: blue petals around a pale centre.
+            (int Dx, int Dy, int S)[] petals =
+            {
+                (0, 2, 2), (-1, 2, 1), (1, 2, 1),
+                (-2, 1, 1), (2, 1, 1), (-3, 0, 0), (3, 0, 0),
+                (-2, -1, 1), (2, -1, 1), (-1, -2, 1), (1, -2, 1), (0, -3, 0),
+                (-1, 0, 1), (1, 0, 1), (0, 1, 2), (0, 0, 3), (-1, 1, 2), (1, 1, 2),
+            };
+            foreach (var (dx, dy, s) in petals)
+            {
+                (int r, int g, int b) = s switch
+                {
+                    0 => (52, 78, 186),
+                    1 => (82, 122, 236),
+                    2 => (134, 174, 255),
+                    _ => (226, 240, 255),
+                };
+                Petal(8 + dx, 11 + dy, r, g, b);
+            }
+        }
     }
 
     private static void Put(byte[] data, int x, int y, int r, int g, int b)
