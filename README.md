@@ -19,7 +19,7 @@ You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the
 - **Single player vs CPU** — **SINGLE PLAYER** → pick one of seven tiers (**CLUB PLAYER / TOURNAMENT PLAYER / NATIONAL MASTER / FIDE MASTER / INTERNATIONAL MASTER / GRANDMASTER / SUPER GRANDMASTER**) → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The four lowest tiers are gentler than the old Easy (slower reactions, slower command rate, no lookahead); **INTERNATIONAL MASTER** is the old Easy, **GRANDMASTER** (default) the old Normal and **SUPER GRANDMASTER** the old Hard. The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
 - **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity, field of view, music on/off, master level and SFX level; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. Every menu page renders the live 3D arena behind it with a looping directed camera reel (overhead crane, edge tracking, close orbit, dolly push-in/back-out, weaving swoop and spiral reveal) blended smoothly between shots; the main menu shows a Minecraft-style voxel **CHESSINGTON** logo (3D block letters rendered from above into a 2D texture) above MULTIPLAYER / SINGLE PLAYER / SETTINGS button bars centred over the arena
 - **Offline bot arena** — the same AI brain can self-play matches headless as fast as the CPU allows, to test and tune strategies
-- **Music** — bundled CC0 chiptune loops by Juhani Junkala: `ending` plays on the main UI/menus; `level2` starts when the match countdown finishes (at GO) and stops when either side wins; both loop seamlessly
+- **Music** — bundled CC0 chiptune loops by Juhani Junkala (all 5 tracks): `ending` plays on the main UI/menus; when the match countdown finishes (at GO) the in-game music starts and stops when either side wins — chosen randomly per match from `title screen`, `level1`, `level2` and `level3` (never the same track twice in a row); all loops are seamless
 
 | Menu | Stats |
 | --- | --- |
@@ -169,7 +169,7 @@ dotnet publish src/Chessington.Server.Host -c Release -r win-x64 --self-containe
 
 ## Credits
 
-- Menu music (`ending.mp3`) and in-game music (`level2.mp3`) from **"5 Chiptunes (Action)"** by Juhani Junkala (SubspaceAudio), released under CC0 — https://opengameart.org/content/5-chiptunes-action
+- All music (`ending.mp3`, `title.mp3`, `level1.mp3`, `level2.mp3`, `level3.mp3`) from **"5 Chiptunes (Action)"** by Juhani Junkala (SubspaceAudio), released under CC0 — https://opengameart.org/content/5-chiptunes-action
 
 ## License
 

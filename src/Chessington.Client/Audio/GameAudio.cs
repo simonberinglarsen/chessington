@@ -22,7 +22,7 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private const float SfxMakeupGain = 1.6f;
 
     private readonly SoundBank _bank;
-    private readonly Dictionary<MusicTrack, MusicLoop> _music;
+    private readonly MusicSet _music;
     private readonly Voice[] _voices = new Voice[MaxVoices];
     private readonly ConcurrentQueue<PlayRequest> _pending = new();
     private readonly double[] _lastPlayed = new double[Enum.GetValues<SoundId>().Length];
@@ -43,6 +43,7 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private int _musicPreviousPos;
     private double _musicFade = MusicCrossfadeFrames;
     private float _musicGain;
+    private int _lastBattleIndex = -1;
 
     public float MasterVolume { get; set; } = 1f;
     public float SfxVolume { get; set; } = 1f;
@@ -65,7 +66,7 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         public long Started;
     }
 
-    private GameAudio(SoundBank bank, Dictionary<MusicTrack, MusicLoop> music)
+    private GameAudio(SoundBank bank, MusicSet music)
     {
         _bank = bank;
         _music = music;
@@ -78,7 +79,7 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         try
         {
             SoundBank bank = SoundBank.Build();
-            Dictionary<MusicTrack, MusicLoop> music = MusicLibrary.LoadAll();
+            MusicSet music = MusicLibrary.LoadAll();
             var audio = new GameAudio(bank, music);
             var output = new WaveOutEvent { DesiredLatency = 90, NumberOfBuffers = 3 };
             output.Init(audio);
@@ -201,13 +202,18 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private void SwitchMusic(int requested)
     {
         _musicCurrentId = requested;
-        MusicLoop? next = _music.TryGetValue((MusicTrack)requested, out MusicLoop? loop) ? loop : null;
+        MusicLoop? next = (MusicTrack)requested switch
+        {
+            MusicTrack.Menu => _music.Menu,
+            MusicTrack.Battle => PickBattleTrack(),
+            _ => null,
+        };
         if (ReferenceEquals(next, _musicCurrent))
             return;
 
         ClientLog.Write(next is null
             ? $"[music] stopping ({(MusicTrack)requested})"
-            : $"[music] playing {(MusicTrack)requested} ({next.Seconds:0.0}s seamless loop)");
+            : $"[music] playing {(MusicTrack)requested} <- {next.Name} ({next.Seconds:0.0}s seamless loop)");
 
         if (_musicCurrent is not null)
         {
@@ -225,6 +231,19 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
 
         _musicCurrent = next;
         _musicCurrentPos = 0;
+    }
+
+    private MusicLoop? PickBattleTrack()
+    {
+        MusicLoop[] tracks = _music.Battle;
+        if (tracks.Length == 0)
+            return null;
+
+        int index = Random.Shared.Next(tracks.Length);
+        if (tracks.Length > 1 && index == _lastBattleIndex)
+            index = (index + 1 + Random.Shared.Next(tracks.Length - 1)) % tracks.Length;
+        _lastBattleIndex = index;
+        return tracks[index];
     }
 
     private void MixMusic(ref float left, ref float right, float gain)

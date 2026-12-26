@@ -7,12 +7,13 @@ internal enum MusicTrack
 {
     None = 0,
     Menu = 1,   // Assets/Music/ending.mp3 (main UI)
-    Battle = 2, // Assets/Music/level2.mp3 (in-game)
+    Battle = 2, // one of title / level1 / level2 / level3, picked randomly per match
 }
 
 /// <summary>Decoded stereo music loop, planar float channels at <see cref="Synth.SampleRate"/>.</summary>
 internal sealed class MusicLoop
 {
+    public required string Name { get; init; }
     public required float[] Left { get; init; }
     public required float[] Right { get; init; }
 
@@ -20,43 +21,59 @@ internal sealed class MusicLoop
     public double Seconds => Frames / (double)Synth.SampleRate;
 }
 
+/// <summary>All decoded music: the single menu theme plus the pool of battle tracks.</summary>
+internal sealed class MusicSet
+{
+    public MusicLoop? Menu { get; init; }
+    public MusicLoop[] Battle { get; init; } = Array.Empty<MusicLoop>();
+}
+
 /// <summary>
 /// Loads and decodes the bundled MP3 music tracks into 48 kHz stereo loops. Tracks are level-matched
-/// by RMS so switching from the menu theme to the battle theme keeps a consistent loudness.
+/// by RMS so switching between menu and battle themes keeps a consistent loudness.
 /// </summary>
 internal static class MusicLibrary
 {
     private const float TargetRms = 0.06f;
     private const float PeakCeiling = 0.98f;
 
-    public static Dictionary<MusicTrack, MusicLoop> LoadAll()
+    public static readonly string[] BattleFiles = { "title.mp3", "level1.mp3", "level2.mp3", "level3.mp3" };
+
+    public static MusicSet LoadAll()
     {
-        var tracks = new Dictionary<MusicTrack, MusicLoop>();
         string dir = Path.Combine(AppContext.BaseDirectory, "Assets", "Music");
-        TryLoad(tracks, MusicTrack.Menu, Path.Combine(dir, "ending.mp3"));
-        TryLoad(tracks, MusicTrack.Battle, Path.Combine(dir, "level2.mp3"));
-        return tracks;
+        MusicLoop? menu = TryLoad(MusicTrack.Menu, Path.Combine(dir, "ending.mp3"));
+        var battle = new List<MusicLoop>();
+        foreach (string file in BattleFiles)
+        {
+            MusicLoop? loop = TryLoad(MusicTrack.Battle, Path.Combine(dir, file));
+            if (loop is not null)
+                battle.Add(loop);
+        }
+
+        return new MusicSet { Menu = menu, Battle = battle.ToArray() };
     }
 
-    private static void TryLoad(Dictionary<MusicTrack, MusicLoop> tracks, MusicTrack track, string path)
+    private static MusicLoop? TryLoad(MusicTrack track, string path)
     {
         try
         {
             if (!File.Exists(path))
             {
                 ClientLog.Write($"[music] missing track '{Path.GetFileName(path)}' for {track}; skipping");
-                return;
+                return null;
             }
 
             long start = Stopwatch.GetTimestamp();
             MusicLoop loop = Decode(path);
-            tracks[track] = loop;
             double ms = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
             ClientLog.Write($"[music] loaded {track} <- {Path.GetFileName(path)} ({loop.Seconds:0.00}s, {loop.Frames} frames) in {ms:0}ms");
+            return loop;
         }
         catch (Exception ex)
         {
             ClientLog.Write($"[music] failed to load {Path.GetFileName(path)} for {track} ({ex.GetType().Name}: {ex.Message}); continuing without it");
+            return null;
         }
     }
 
@@ -122,7 +139,7 @@ internal static class MusicLibrary
         }
 
         LevelMatch(left, right);
-        return new MusicLoop { Left = left, Right = right };
+        return new MusicLoop { Name = Path.GetFileName(path), Left = left, Right = right };
     }
 
     private static void LevelMatch(float[] left, float[] right)
