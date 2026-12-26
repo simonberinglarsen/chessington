@@ -17,6 +17,10 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private const double MusicCrossfadeSeconds = 0.8;
     private const double MusicCrossfadeFrames = MusicCrossfadeSeconds * SampleRate;
 
+    // One-shot SFX decay quickly, so their average energy is far lower than continuous music at the
+    // same peak level. A makeup gain lets SFX at 100% sit clearly on top of music at 100%.
+    private const float SfxMakeupGain = 1.6f;
+
     private readonly SoundBank _bank;
     private readonly Dictionary<MusicTrack, MusicLoop> _music;
     private readonly Voice[] _voices = new Voice[MaxVoices];
@@ -154,7 +158,7 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
 
         Voice[] voices = _voices;
         float master = Math.Clamp(MasterVolume, 0f, 1f);
-        float sfxGain = master * Math.Clamp(SfxVolume, 0f, 1f);
+        float sfxGain = master * Math.Clamp(SfxVolume, 0f, 1f) * SfxMakeupGain;
         float musicTarget = MusicEnabled ? master : 0f;
         float musicStep = 1f / (0.25f * SampleRate); // 250 ms fade for music on/off and volume changes
         for (int i = 0; i < frames; i++)

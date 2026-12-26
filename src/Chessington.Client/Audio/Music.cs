@@ -26,7 +26,7 @@ internal sealed class MusicLoop
 /// </summary>
 internal static class MusicLibrary
 {
-    private const float TargetRms = 0.08f;
+    private const float TargetRms = 0.06f;
     private const float PeakCeiling = 0.98f;
 
     public static Dictionary<MusicTrack, MusicLoop> LoadAll()
