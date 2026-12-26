@@ -1266,17 +1266,38 @@ internal static class Program
             if (!hit.Hit)
             {
                 if (selectedPiece is not null)
+                {
+                    // Clicking away from the board is an illegal target: deselect.
+                    selectedPiece = null;
                     audio?.PlayUi(SoundId.UiDeny);
+                }
+
                 return;
             }
 
-            // Clicking one of your own pieces selects it (or deselects).
+            // Clicking one of your own pieces: with nothing selected it selects; clicking the
+            // selected piece again deselects. Other own pieces are ghosted and cannot be selected
+            // while a piece is active.
             if (hit.Piece is { } clicked && haveTeam && clicked.Team == myTeam)
             {
-                bool deselect = ReferenceEquals(selectedPiece, clicked);
-                selectedPiece = deselect ? null : clicked;
-                SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
-                audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: deselect ? 0.55f : 1f);
+                if (selectedPiece is null)
+                {
+                    selectedPiece = clicked;
+                    SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
+                    audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: 1f);
+                }
+                else if (ReferenceEquals(selectedPiece, clicked))
+                {
+                    selectedPiece = null;
+                    SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
+                    audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: 0.55f);
+                }
+                else
+                {
+                    // Unselectable ghosted own piece: reject without changing the selection.
+                    audio?.PlayUi(SoundId.UiDeny);
+                }
+
                 return;
             }
 
@@ -1296,11 +1317,13 @@ internal static class Program
                     netClient.SendMine(selectedPiece.Id, hit.X, hit.Z);
                     audio?.PlayWorld(SoundId.PawnOrder, hit.X + 0.5f, 0.8f, hit.Z + 0.5f);
                     Console.WriteLine($"[order] Pawn #{selectedPiece.Id} -> mine {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
-                    selectedPiece = null;
+                    // Legal order: keep the pawn selected for quick repeat orders.
                 }
                 else
                 {
+                    // Illegal target: deselect.
                     audio?.PlayUi(SoundId.UiDeny);
+                    selectedPiece = null;
                 }
 
                 return;
@@ -1310,11 +1333,13 @@ internal static class Program
             {
                 netClient.SendMove(selectedPiece.Id, hit.X, hit.Z);
                 Console.WriteLine($"[move] {selectedPiece.Kind} #{selectedPiece.Id} -> {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
-                selectedPiece = null;
+                // Legal move: keep the piece selected.
             }
             else
             {
+                // Illegal destination: deselect.
                 audio?.PlayUi(SoundId.UiDeny);
+                selectedPiece = null;
             }
         }
 
@@ -2433,8 +2458,10 @@ internal static class Program
             hover = WorldRaycaster.Raycast(viewWorld, eye, viewDirection);
 
             bool active = CanCommand();
+            bool hoverUnselectableOwn = selectedPiece is not null && hover.Hit && hover.Piece is { } hown
+                && hown.Team == selectedPiece.Team && !ReferenceEquals(hown, selectedPiece);
             bool hoverValidTarget = false;
-            if (selectedPiece is not null && hover.Hit && !ReferenceEquals(hover.Piece, selectedPiece))
+            if (selectedPiece is not null && hover.Hit && !ReferenceEquals(hover.Piece, selectedPiece) && !hoverUnselectableOwn)
             {
                 hoverValidTarget = selectedPiece.Kind == PieceKind.Pawn
                     ? viewWorld.HasMinerals(hover.X, hover.Z)

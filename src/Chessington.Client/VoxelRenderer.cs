@@ -15,11 +15,14 @@ namespace Chessington.Client;
 internal sealed partial class VoxelRenderer : IDisposable
 {
     private const int FloatsPerVertex = 8; // pos(3) normal(3) uv(2)
+    private const float GhostPieceAlpha = 0.35f;
 
     private GL? _gl;
     private uint _program;
     private uint _blockVao;
     private uint _blockVbo;
+    private uint _ghostVao;
+    private uint _ghostVbo;
     private uint _highlightVao;
     private uint _highlightVbo;
     private uint _hudVao;
@@ -59,6 +62,8 @@ internal sealed partial class VoxelRenderer : IDisposable
 
     private readonly List<float> _worldVerts = new();
     private int _worldVertexCount;
+    private readonly List<float> _ghostVerts = new();
+    private int _ghostVertexCount;
 
     private readonly List<(Vector4 Tint, List<float> Verts)> _highlightDraws = new();
 
@@ -107,6 +112,7 @@ internal sealed partial class VoxelRenderer : IDisposable
         _uCloudMap = gl.GetUniformLocation(_program, "uCloudMap");
 
         CreateVertexArray(gl, out _blockVao, out _blockVbo);
+        CreateVertexArray(gl, out _ghostVao, out _ghostVbo);
         CreateVertexArray(gl, out _highlightVao, out _highlightVbo);
         CreateVertexArray(gl, out _hudVao, out _hudVbo);
 
@@ -212,7 +218,7 @@ internal sealed partial class VoxelRenderer : IDisposable
         Matrix4x4 lightProjection = Matrix4x4.CreateOrthographic(22f, 22f, 1f, 60f);
         Matrix4x4 lightViewProjection = lightView * lightProjection;
 
-        BuildWorldMesh(world);
+        BuildWorldMesh(world, selectedPiece);
         BuildHighlights(world, selectedPiece, hover, hoverValidTarget);
         if (drawHud)
         {
@@ -226,6 +232,8 @@ internal sealed partial class VoxelRenderer : IDisposable
         }
         long tBuild = Stopwatch.GetTimestamp();
         UploadList(gl, _blockVbo, _worldVerts);
+        if (_ghostVertexCount > 0)
+            UploadList(gl, _ghostVbo, _ghostVerts);
         long tUploadWorld = Stopwatch.GetTimestamp();
 
         // ----- Shadow depth pass (sun's point of view) -----
@@ -244,6 +252,11 @@ internal sealed partial class VoxelRenderer : IDisposable
         gl.Uniform1(_uShadowAtlas, 0);
         gl.BindVertexArray(_blockVao);
         gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_worldVertexCount);
+        if (_ghostVertexCount > 0)
+        {
+            gl.BindVertexArray(_ghostVao);
+            gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_ghostVertexCount);
+        }
 
         // ----- HDR scene pass (MSAA when available) -----
         EnsurePostResources(gl, size.X, size.Y);
@@ -286,6 +299,22 @@ internal sealed partial class VoxelRenderer : IDisposable
         gl.BindVertexArray(_blockVao);
         gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_worldVertexCount);
         gl.Uniform1(_uWind, 0f);
+
+        // Unselected own pieces render as translucent ghosts while a piece is selected, so they
+        // stay visible in the world but clearly read as unavailable for selection.
+        if (_ghostVertexCount > 0)
+        {
+            gl.Enable(EnableCap.Blend);
+            gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            gl.DepthMask(false);
+            gl.Uniform4(_uTint, 1f, 1f, 1f, GhostPieceAlpha);
+            gl.BindVertexArray(_ghostVao);
+            gl.DrawArrays(PrimitiveType.Triangles, 0, (uint)_ghostVertexCount);
+            gl.DepthMask(true);
+            gl.Disable(EnableCap.Blend);
+            gl.Uniform4(_uTint, 1f, 1f, 1f, 1f);
+        }
+
         long tMain = Stopwatch.GetTimestamp();
 
         // ----- Highlight boxes (unlit tinted bars + translucent destination fill) -----
@@ -366,9 +395,10 @@ internal sealed partial class VoxelRenderer : IDisposable
 
     // ------------------------------------------------------------------ world mesh
 
-    private void BuildWorldMesh(World world)
+    private void BuildWorldMesh(World world, Piece? selectedPiece)
     {
         _worldVerts.Clear();
+        _ghostVerts.Clear();
 
         for (int z = 0; z < BoardGeometry.FloorSize; z++)
         {
@@ -406,9 +436,15 @@ internal sealed partial class VoxelRenderer : IDisposable
         }
 
         foreach (Piece piece in world.Pieces)
-            AddPiece(_worldVerts, world, piece);
+        {
+            bool ghost = selectedPiece is not null
+                && piece.Team == selectedPiece.Team
+                && !ReferenceEquals(piece, selectedPiece);
+            AddPiece(ghost ? _ghostVerts : _worldVerts, world, piece);
+        }
 
         _worldVertexCount = _worldVerts.Count / FloatsPerVertex;
+        _ghostVertexCount = _ghostVerts.Count / FloatsPerVertex;
     }
 
     /// <summary>Deterministic tufts of cut-out grass and occasional flowers on one grass tile.</summary>
@@ -1575,8 +1611,12 @@ internal sealed partial class VoxelRenderer : IDisposable
 
         bool selectingMove = selectedPiece is not null && selectedPiece.Kind != PieceKind.Pawn;
 
-        // Hover highlight under the crosshair.
-        if (hover.Hit && !(selectedPiece is not null && ReferenceEquals(hover.Piece, selectedPiece)))
+        // Hover highlight under the crosshair (not on the selected piece itself, and not on the
+        // other own pieces that are ghosted / unselectable while a piece is selected).
+        bool hoverSelectedPiece = selectedPiece is not null && ReferenceEquals(hover.Piece, selectedPiece);
+        bool hoverUnselectableOwn = selectedPiece is not null && hover.Piece is { } hoverOwn
+            && hoverOwn.Team == selectedPiece.Team && !ReferenceEquals(hoverOwn, selectedPiece);
+        if (hover.Hit && !hoverSelectedPiece && !hoverUnselectableOwn)
         {
             // Moving a knight/bishop/rook/queen: highlight the hovered destination square itself.
             if (selectingMove)
@@ -3436,10 +3476,12 @@ internal sealed partial class VoxelRenderer : IDisposable
             DeleteIfSet(gl.DeleteTexture, _shadowTexture);
             DeleteIfSet(gl.DeleteFramebuffer, _shadowFbo);
             DeleteIfSet(gl.DeleteBuffer, _blockVbo);
+            DeleteIfSet(gl.DeleteBuffer, _ghostVbo);
             DeleteIfSet(gl.DeleteBuffer, _highlightVbo);
             DeleteIfSet(gl.DeleteBuffer, _hudVbo);
             DeleteIfSet(gl.DeleteBuffer, _particleVbo);
             DeleteIfSet(gl.DeleteVertexArray, _blockVao);
+            DeleteIfSet(gl.DeleteVertexArray, _ghostVao);
             DeleteIfSet(gl.DeleteVertexArray, _highlightVao);
             DeleteIfSet(gl.DeleteVertexArray, _hudVao);
             DeleteIfSet(gl.DeleteVertexArray, _particleVao);
@@ -3455,11 +3497,12 @@ internal sealed partial class VoxelRenderer : IDisposable
         _blockTexture = _cloudMapTexture = _fontTexture = _iconTexture = _logoTexture = _shadowTexture = 0;
         _logo3D = null;
         _shadowFbo = 0;
-        _blockVbo = _highlightVbo = _hudVbo = _particleVbo = 0;
-        _blockVao = _highlightVao = _hudVao = _particleVao = 0;
+        _blockVbo = _ghostVbo = _highlightVbo = _hudVbo = _particleVbo = 0;
+        _blockVao = _ghostVao = _highlightVao = _hudVao = _particleVao = 0;
         _program = _shadowProgram = _particleProgram = 0;
         _bufferStates.Clear();
         _worldVertexCount = 0;
+        _ghostVertexCount = 0;
         _gl = null;
 
         static void DeleteIfSet(Action<uint> delete, uint id)
