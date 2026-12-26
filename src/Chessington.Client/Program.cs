@@ -1016,36 +1016,11 @@ internal static class Program
 
         void RenderMenuBackdrop(double dt)
         {
-            // Live 3D arena scene behind every menu page: a cinematic flyby that alternates
-            // between low, close passes along the board edge and high, wide establishing sweeps.
+            // Live 3D arena scene behind every menu page: a looping reel of distinct flyover shots
+            // (see MenuCamera) blended smoothly into one another.
             menuClock += dt;
-            float mt = (float)menuClock;
-
-            // Radius and height share the same slow wave: closest to the board = lowest altitude,
-            // farthest = highest. A faster small sine keeps the motion organic.
-            float sweep = mt * 0.11f - 0.15f;
-            float radius = 11.5f + 5.5f * MathF.Sin(sweep); // 6.0 .. 17.0 tiles from the centre
-            float height = 4.2f + 2.3f * MathF.Sin(sweep) + 0.30f * MathF.Sin(mt * 0.29f + 1.3f); // ~1.6 .. 6.8
-
-            // Non-uniform orbit so the camera lingers on one side then sweeps around another;
-            // the small extra harmonics prevent it from feeling like a mechanical turntable.
-            float orbit = 0.36f + 0.17f * mt
-                + 0.42f * MathF.Sin(mt * 0.07f)
-                + 0.10f * MathF.Sin(mt * 0.19f + 1.1f);
-            float depthScale = 0.88f + 0.08f * MathF.Sin(mt * 0.09f + 2.1f);
-
-            Vector3 menuTarget = new(
-                7f + 1.35f * MathF.Sin(mt * 0.115f + 0.7f) + 0.35f * MathF.Sin(mt * 0.27f),
-                0.55f + 0.30f * MathF.Sin(mt * 0.13f + 1.4f),
-                7f + 1.25f * MathF.Cos(mt * 0.10f + 0.35f));
-            Vector3 menuEye = new(
-                7f + MathF.Sin(orbit) * radius,
-                MathF.Max(1.45f, height),
-                7f + MathF.Cos(orbit) * radius * depthScale);
+            MenuCamera.Sample((float)menuClock, out Vector3 menuEye, out Vector3 menuTarget, out float menuFov);
             Vector3 menuDir = Vector3.Normalize(menuTarget - menuEye);
-
-            // Gentle focal-length breathing adds a subtle dolly-zoom feel to the flyby.
-            float menuFov = (55.5f + 3.5f * MathF.Sin(mt * 0.085f + 0.6f)) * MathF.PI / 180f;
             renderer.Render(window, menuWorld, menuEye, menuDir, null, default, false, 0, 0, false, -1, false, 0f,
                 particles.Particles, null, null, null, menuFov, drawHud: false);
         }
