@@ -1275,29 +1275,14 @@ internal static class Program
                 return;
             }
 
-            // Clicking one of your own pieces: with nothing selected it selects; clicking the
-            // selected piece again deselects. Other own pieces are ghosted and cannot be selected
-            // while a piece is active.
+            // Clicking one of your own pieces selects it; clicking the currently selected piece
+            // again deselects it, and clicking another own piece switches the selection to that piece.
             if (hit.Piece is { } clicked && haveTeam && clicked.Team == myTeam)
             {
-                if (selectedPiece is null)
-                {
-                    selectedPiece = clicked;
-                    SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
-                    audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: 1f);
-                }
-                else if (ReferenceEquals(selectedPiece, clicked))
-                {
-                    selectedPiece = null;
-                    SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
-                    audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: 0.55f);
-                }
-                else
-                {
-                    // Unselectable ghosted own piece: reject without changing the selection.
-                    audio?.PlayUi(SoundId.UiDeny);
-                }
-
+                bool deselect = ReferenceEquals(selectedPiece, clicked);
+                selectedPiece = deselect ? null : clicked;
+                SoundId selectId = clicked.Kind == PieceKind.Knight ? SoundId.PieceSelectKnight : SoundId.PieceSelect;
+                audio?.PlayUi(selectId, pitch: PieceSelectPitch(clicked.Kind), gainScale: deselect ? 0.55f : 1f);
                 return;
             }
 
@@ -1317,11 +1302,10 @@ internal static class Program
                     netClient.SendMine(selectedPiece.Id, hit.X, hit.Z);
                     audio?.PlayWorld(SoundId.PawnOrder, hit.X + 0.5f, 0.8f, hit.Z + 0.5f);
                     Console.WriteLine($"[order] Pawn #{selectedPiece.Id} -> mine {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
-                    // Legal order: keep the pawn selected for quick repeat orders.
+                    selectedPiece = null;
                 }
                 else
                 {
-                    // Illegal target: deselect.
                     audio?.PlayUi(SoundId.UiDeny);
                     selectedPiece = null;
                 }
@@ -1333,11 +1317,10 @@ internal static class Program
             {
                 netClient.SendMove(selectedPiece.Id, hit.X, hit.Z);
                 Console.WriteLine($"[move] {selectedPiece.Kind} #{selectedPiece.Id} -> {BoardGeometry.FloorToSquare(hit.X, hit.Z)}");
-                // Legal move: keep the piece selected.
+                selectedPiece = null;
             }
             else
             {
-                // Illegal destination: deselect.
                 audio?.PlayUi(SoundId.UiDeny);
                 selectedPiece = null;
             }
@@ -2458,10 +2441,10 @@ internal static class Program
             hover = WorldRaycaster.Raycast(viewWorld, eye, viewDirection);
 
             bool active = CanCommand();
-            bool hoverUnselectableOwn = selectedPiece is not null && hover.Hit && hover.Piece is { } hown
+            bool hoverOtherOwn = selectedPiece is not null && hover.Hit && hover.Piece is { } hown
                 && hown.Team == selectedPiece.Team && !ReferenceEquals(hown, selectedPiece);
             bool hoverValidTarget = false;
-            if (selectedPiece is not null && hover.Hit && !ReferenceEquals(hover.Piece, selectedPiece) && !hoverUnselectableOwn)
+            if (selectedPiece is not null && hover.Hit && !ReferenceEquals(hover.Piece, selectedPiece) && !hoverOtherOwn)
             {
                 hoverValidTarget = selectedPiece.Kind == PieceKind.Pawn
                     ? viewWorld.HasMinerals(hover.X, hover.Z)
@@ -2471,7 +2454,7 @@ internal static class Program
             // Subtle hover feedback: crosshair over an own piece, or a target becoming valid.
             int hoveredOwnPieceId = -1;
             PieceKind hoveredOwnKind = PieceKind.Pawn;
-            if (selectedPiece is null && hover.Hit && hover.Piece is { } hp && haveTeam && hp.Team == myTeam)
+            if (hover.Hit && hover.Piece is { } hp && haveTeam && hp.Team == myTeam && !ReferenceEquals(hp, selectedPiece))
             {
                 hoveredOwnPieceId = hp.Id;
                 hoveredOwnKind = hp.Kind;

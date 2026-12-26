@@ -87,7 +87,7 @@ dotnet run --project src/Chessington.Client
 | `W A S D` / mouse | Move / look (first person) |
 | `Shift` | Sprint |
 | `Space` | Jump (clears 1-block mineral patches and pawns) |
-| Left click | Select one of your pieces (yellow box; your other pieces turn semi-transparent and unselectable). A legal destination / mineral patch moves or orders it and keeps it selected; clicking the selected piece again or an illegal target deselects it |
+| Left click | Select one of your pieces (yellow box; your other pieces turn 50% semi-transparent). Click another own piece to switch selection, click the selected piece again to deselect, or click a destination / mineral patch to move/order and deselect |
 | Mouse wheel / `1`–`5` | Select hotbar slot (Pawn, Knight, Bishop, Rook, Queen) |
 | Right click | Buy the selected piece (spawns on your back rank) |
 | `Esc` | While hosting / waiting for an opponent / during the countdown: cancel and return to the main menu. During a live match: release / recapture the mouse |

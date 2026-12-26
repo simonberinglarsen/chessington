@@ -15,7 +15,7 @@ namespace Chessington.Client;
 internal sealed partial class VoxelRenderer : IDisposable
 {
     private const int FloatsPerVertex = 8; // pos(3) normal(3) uv(2)
-    private const float GhostPieceAlpha = 0.35f;
+    private const float GhostPieceAlpha = 0.5f;
 
     private GL? _gl;
     private uint _program;
@@ -1611,15 +1611,16 @@ internal sealed partial class VoxelRenderer : IDisposable
 
         bool selectingMove = selectedPiece is not null && selectedPiece.Kind != PieceKind.Pawn;
 
-        // Hover highlight under the crosshair (not on the selected piece itself, and not on the
-        // other own pieces that are ghosted / unselectable while a piece is selected).
+        // Hover highlight under the crosshair (not on the selected piece itself). Hovering another
+        // own piece only boxes the piece (clicking it switches the selection) without painting the
+        // tile as a move destination.
         bool hoverSelectedPiece = selectedPiece is not null && ReferenceEquals(hover.Piece, selectedPiece);
-        bool hoverUnselectableOwn = selectedPiece is not null && hover.Piece is { } hoverOwn
+        bool hoverOtherOwnPiece = selectedPiece is not null && hover.Piece is { } hoverOwn
             && hoverOwn.Team == selectedPiece.Team && !ReferenceEquals(hoverOwn, selectedPiece);
-        if (hover.Hit && !hoverSelectedPiece && !hoverUnselectableOwn)
+        if (hover.Hit && !hoverSelectedPiece)
         {
             // Moving a knight/bishop/rook/queen: highlight the hovered destination square itself.
-            if (selectingMove)
+            if (selectingMove && !hoverOtherOwnPiece)
             {
                 var tileFill = new List<float>();
                 AddTileFill(tileFill, world, hover.X, hover.Z);
