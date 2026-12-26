@@ -2117,8 +2117,14 @@ internal static class Program
                 menuMouseInitialized = false;
             }
 
-            // Music: main UI / menus play the "ending" track, in-game plays "level2".
-            audio?.SetMusic(screen == Screen.Playing ? MusicTrack.Battle : MusicTrack.Menu);
+            // Music: menus play "ending"; the battle track ("level2") starts only once the
+            // countdown finishes and the match goes live, and stops when either side wins.
+            MusicTrack music = MusicTrack.Menu;
+            if (screen == Screen.Playing)
+                music = winner is null && haveSnapshot && !waiting && countdown <= 0
+                    ? MusicTrack.Battle
+                    : MusicTrack.None;
+            audio?.SetMusic(music);
 
             // Finish the asynchronous external-IP lookup (prefetched on the multiplayer page / when hosting).
             if (hostExternalIpTask is not null && hostExternalIpTask.IsCompleted)

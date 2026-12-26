@@ -202,19 +202,21 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
             return;
 
         ClientLog.Write(next is null
-            ? $"[music] stopping ({(MusicTrack)requested} not available)"
+            ? $"[music] stopping ({(MusicTrack)requested})"
             : $"[music] playing {(MusicTrack)requested} ({next.Seconds:0.0}s seamless loop)");
 
-        if (_musicCurrent is not null && next is not null)
+        if (_musicCurrent is not null)
         {
+            // Crossfade from the old track to the next one, or fade out to silence when next is null.
             _musicPrevious = _musicCurrent;
             _musicPreviousPos = _musicCurrentPos;
             _musicFade = 0;
         }
-        else
+        else if (next is not null)
         {
-            _musicPrevious = null;
-            _musicFade = MusicCrossfadeFrames;
+            // Starting from silence: a leftover fade-out (if any) keeps fading as the new track fades in.
+            if (_musicPrevious is null)
+                _musicFade = MusicCrossfadeFrames;
         }
 
         _musicCurrent = next;
@@ -224,25 +226,20 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private void MixMusic(ref float left, ref float right, float gain)
     {
         MusicLoop? current = _musicCurrent;
-        if (current is null)
+        MusicLoop? previous = _musicPrevious;
+        if (current is null && previous is null)
             return;
 
-        float curL = current.Left[_musicCurrentPos];
-        float curR = current.Right[_musicCurrentPos];
-        if (++_musicCurrentPos >= current.Frames)
-            _musicCurrentPos = 0;
-
-        float curGain = 1f;
-        float prevGain = 0f;
+        float curL = 0f;
+        float curR = 0f;
         float prevL = 0f;
         float prevR = 0f;
-        MusicLoop? previous = _musicPrevious;
+        float curGain = 0f;
+        float prevGain = 0f;
+
         if (previous is not null)
         {
             float x = (float)Math.Clamp(_musicFade / MusicCrossfadeFrames, 0.0, 1.0);
-            // Equal-power crossfade so the handover does not dip in the middle.
-            curGain = MathF.Sin(x * (MathF.PI * 0.5f));
-            prevGain = MathF.Cos(x * (MathF.PI * 0.5f));
             prevL = previous.Left[_musicPreviousPos];
             prevR = previous.Right[_musicPreviousPos];
             if (++_musicPreviousPos >= previous.Frames)
@@ -250,6 +247,30 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
             _musicFade += 1.0;
             if (_musicFade >= MusicCrossfadeFrames)
                 _musicPrevious = null;
+
+            if (current is not null)
+            {
+                // Equal-power crossfade so the handover does not dip in the middle.
+                curGain = MathF.Sin(x * (MathF.PI * 0.5f));
+                prevGain = MathF.Cos(x * (MathF.PI * 0.5f));
+            }
+            else
+            {
+                // Fading out to silence.
+                prevGain = 1f - x;
+            }
+        }
+        else
+        {
+            curGain = 1f;
+        }
+
+        if (current is not null)
+        {
+            curL = current.Left[_musicCurrentPos];
+            curR = current.Right[_musicCurrentPos];
+            if (++_musicCurrentPos >= current.Frames)
+                _musicCurrentPos = 0;
         }
 
         left += (curL * curGain + prevL * prevGain) * gain;
