@@ -87,7 +87,7 @@ Chessington is a real-time 1v1 game: Minecraft-style first-person world + chess-
 | Mining time per mineral | 1.0 s |
 | Slide speed (B/R/Q) | 14 tiles/s, min 0.07 s |
 | Knight hop | 0.18 s, arc height 0.28 |
-| Player eye height / radius | 1.62 / 0.30 |
+| Player eye height / radius | 2.00 / 0.30 |
 | Player walk / sprint | 4.3 / 5.8 units per second |
 | Jump speed / gravity | 8.0 / 26 (apex ≈ 1.23) |
 | Countdown | 3.0 s |

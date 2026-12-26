@@ -22,7 +22,7 @@ internal sealed class PlayerController
     public event Action<FootstepSurface>? Footstepped;
     public event Action? SteppedUp;
 
-    public const float EyeHeight = 1.62f;
+    public const float EyeHeight = 2.0f;
     private const float Radius = 0.30f;
     private const float WalkSpeed = 4.3f;
     private const float SprintSpeed = 5.8f;
