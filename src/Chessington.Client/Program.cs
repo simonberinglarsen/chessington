@@ -821,7 +821,8 @@ internal static class Program
             focusedField = 0;
             hoverButton = -1;
             menuFrames = 0;
-            // Prefetch the public IP while the player is on the multiplayer page so hosting shows it instantly.
+            // Prefetch the LAN and public IP while the player is on the multiplayer page so hosting shows it instantly.
+            hostLanIp ??= HostAddresses.GetLocalIPv4();
             hostExternalIpTask ??= HostAddresses.GetExternalIPv4Async();
             audio?.PlayUi(SoundId.UiClick);
         }
@@ -1012,6 +1013,21 @@ internal static class Program
             StopConnections();
             connectWasCpu = false;
             BeginConnect(host, port);
+        }
+
+        (string Lan, string External) LocalShareAddresses()
+        {
+            hostLanIp ??= HostAddresses.GetLocalIPv4();
+            if (hostExternalIpTask is null && hostExternalIp is null)
+                hostExternalIpTask = HostAddresses.GetExternalIPv4Async();
+            string portSuffix = int.TryParse(portInput, out int sharePort) && sharePort > 0 && sharePort <= 65535
+                ? ":" + sharePort
+                : "";
+            string lan = hostLanIp is null ? "UNAVAILABLE" : $"{hostLanIp}{portSuffix}";
+            string external = hostExternalIpTask is not null
+                ? "CHECKING..."
+                : hostExternalIp is null ? "UNAVAILABLE" : $"{hostExternalIp}{portSuffix}";
+            return (lan, external);
         }
 
         void RenderMenuBackdrop(double dt)
@@ -2179,8 +2195,9 @@ internal static class Program
                         if (hover >= 0 && hover != hoverButton)
                             audio?.PlayUi(SoundId.UiHover);
                         hoverButton = hover;
+                        (string lanAddr, string externalAddr) = LocalShareAddresses();
                         renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
-                            focusedField, hover, status, statusIsError);
+                            focusedField, hover, status, statusIsError, lanAddr, externalAddr);
                         break;
                     }
                     case Screen.SinglePlayer:
@@ -2255,8 +2272,9 @@ internal static class Program
                 particles.Update(fdt);
                 renderer.LogThisFrame = logFrame || profileFrames;
                 RenderMenuBackdrop(dt);
+                (string lanAddr, string externalAddr) = LocalShareAddresses();
                 renderer.RenderMultiplayerMenu(window, hostInput.ToUpperInvariant(), portInput.ToUpperInvariant(),
-                    focusedField, -1, status, statusIsError);
+                    focusedField, -1, status, statusIsError, lanAddr, externalAddr);
 
                 if (connectTask is not null && connectTask.IsCompleted)
                 {

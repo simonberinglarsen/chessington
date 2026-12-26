@@ -2248,7 +2248,8 @@ internal sealed partial class VoxelRenderer : IDisposable
         }
     }
 
-    public void RenderMultiplayerMenu(IWindow window, string ip, string port, int focusedField, int hoverButton, string status, bool statusIsError)
+    public void RenderMultiplayerMenu(IWindow window, string ip, string port, int focusedField, int hoverButton, string status, bool statusIsError,
+        string? lanAddress = null, string? externalAddress = null)
     {
         if (!BeginOverlay(window, out float w, out float h, out float s, out int baseScale, out int small))
             return;
@@ -2270,11 +2271,17 @@ internal sealed partial class VoxelRenderer : IDisposable
 
         DrawOverlayStatus(w, h * 0.72f, status, statusIsError, small);
 
-        // Host/join hint under the status line.
-        const string hint = "HOST: SHARE THE ADDRESSES SHOWN WHILE WAITING  -  JOIN: ENTER THAT IP OR IP:PORT";
-        float hw = MeasureText(hint, small);
-        if (hw <= w * 0.92f)
-            AddHudText(hint, (w - hw) * 0.5f, h * 0.72f + 5f * small + 18f * s, small, new Vector4(0.72f, 0.80f, 0.92f, 0.9f), shadow: true);
+        // This machine's own LAN / internet addresses, so a host can read them out before starting.
+        if (lanAddress is not null || externalAddress is not null)
+        {
+            const string title = "YOUR ADDRESSES";
+            float tw = MeasureText(title, small);
+            float infoY = h * 0.79f;
+            AddHudText(title, (w - tw) * 0.5f, infoY, small, new Vector4(0.55f, 0.80f, 1f, 0.95f), shadow: true);
+            string line = $"LAN: {lanAddress ?? "UNAVAILABLE"}   INTERNET: {externalAddress ?? "UNAVAILABLE"}";
+            float lw = MeasureText(line, small);
+            AddHudText(line, (w - lw) * 0.5f, infoY + 5f * small + 10f * s, small, new Vector4(0.93f, 0.97f, 1f, 0.97f), shadow: true);
+        }
 
         EndOverlay(window, clearColor: false);
     }
