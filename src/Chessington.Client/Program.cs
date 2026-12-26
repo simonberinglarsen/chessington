@@ -1775,6 +1775,12 @@ internal static class Program
                         {
                             LeaveMatch(Screen.Main, null);
                         }
+                        else if (!haveSnapshot || waiting || countdown > 0)
+                        {
+                            // Pre-match (hosting / waiting for an opponent / countdown): Esc cancels
+                            // and returns to the main menu instead of just toggling the mouse.
+                            LeaveMatch(Screen.Main, null);
+                        }
                         else
                         {
                             SetMouseCaptured(!mouseCaptured);

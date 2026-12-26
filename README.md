@@ -90,7 +90,7 @@ dotnet run --project src/Chessington.Client
 | Left click | Select one of your pieces (yellow box), then click a destination square or mineral patch |
 | Mouse wheel / `1`–`5` | Select hotbar slot (Pawn, Knight, Bishop, Rook, Queen) |
 | Right click | Buy the selected piece (spawns on your back rank) |
-| `Esc` | Release / recapture the mouse |
+| `Esc` | While hosting / waiting for an opponent / during the countdown: cancel and return to the main menu. During a live match: release / recapture the mouse |
 | After a win: click **BACK TO MENU** or `Enter` / `Esc` | Return to the menu |
 
 Destination feedback while moving a piece: **green** square = legal, **red** = illegal. Combat is instant capture on landing.
