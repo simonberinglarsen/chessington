@@ -124,5 +124,5 @@ dotnet publish src/Chessington.Server.Host -c Release -r win-x64 --self-containe
 - Exactly two players per match, one board, no lobby/spectators, no automatic rematch (return to the menu to host/join again).
 - No NAT traversal / relay: the host must be reachable on the network (port forward / LAN / firewall rule).
 - Snapshots are sent at 60 Hz and applied as-is; there is no client-side prediction or interpolation (fine on LAN/loopback, adds slight stepping on high-latency links).
-- No sound, no in-game chat.
+- No in-game chat.
 - Dev-preview modes (`--demo`, `--fx`, etc.) host a private non-match server for quick visual inspection.

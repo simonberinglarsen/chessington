@@ -23,12 +23,20 @@ internal sealed class GameSettings
         60, 65, 70, 75, 80, 85, 90, 95, 100,
     };
 
+    public static readonly double[] VolumeSteps =
+    {
+        0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0,
+    };
+
     public bool Fullscreen { get; set; }
     public bool VSync { get; set; } = true;
     public int WindowWidth { get; set; } = 1280;
     public int WindowHeight { get; set; } = 800;
     public double MouseSensitivity { get; set; } = 1.00;
     public double FovDegrees { get; set; } = 70;
+    public bool MusicEnabled { get; set; } = true;
+    public double MasterVolume { get; set; } = 1.00;
+    public double SfxVolume { get; set; } = 1.00;
     public string CpuLevel { get; set; } = "Grandmaster";
 
     [JsonIgnore]
@@ -46,7 +54,7 @@ internal sealed class GameSettings
                 if (loaded is not null)
                 {
                     loaded.Normalize();
-                    ClientLog.Write($"[settings] Load existing {FilePath}: fullscreen={loaded.Fullscreen} vsync={loaded.VSync} size={loaded.WindowWidth}x{loaded.WindowHeight} sens={loaded.MouseSensitivity} fov={loaded.FovDegrees} cpu={loaded.CpuLevel}");
+                    ClientLog.Write($"[settings] Load existing {FilePath}: fullscreen={loaded.Fullscreen} vsync={loaded.VSync} size={loaded.WindowWidth}x{loaded.WindowHeight} sens={loaded.MouseSensitivity} fov={loaded.FovDegrees} music={loaded.MusicEnabled} master={loaded.MasterVolume} sfx={loaded.SfxVolume} cpu={loaded.CpuLevel}");
                     return loaded;
                 }
             }
@@ -58,7 +66,7 @@ internal sealed class GameSettings
         }
 
         var defaults = new GameSettings();
-        ClientLog.Write($"[settings] Load: exists={exists} path={FilePath} -> using defaults fullscreen={defaults.Fullscreen} vsync={defaults.VSync} size={defaults.WindowWidth}x{defaults.WindowHeight} sens={defaults.MouseSensitivity} fov={defaults.FovDegrees} cpu={defaults.CpuLevel}");
+        ClientLog.Write($"[settings] Load: exists={exists} path={FilePath} -> using defaults fullscreen={defaults.Fullscreen} vsync={defaults.VSync} size={defaults.WindowWidth}x{defaults.WindowHeight} sens={defaults.MouseSensitivity} fov={defaults.FovDegrees} music={defaults.MusicEnabled} master={defaults.MasterVolume} sfx={defaults.SfxVolume} cpu={defaults.CpuLevel}");
         return defaults;
     }
 
@@ -68,7 +76,7 @@ internal sealed class GameSettings
         {
             Normalize();
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-            ClientLog.Write($"[settings] Save ok {FilePath}: fullscreen={Fullscreen} vsync={VSync} size={WindowWidth}x{WindowHeight} sens={MouseSensitivity} fov={FovDegrees} cpu={CpuLevel}");
+            ClientLog.Write($"[settings] Save ok {FilePath}: fullscreen={Fullscreen} vsync={VSync} size={WindowWidth}x{WindowHeight} sens={MouseSensitivity} fov={FovDegrees} music={MusicEnabled} master={MasterVolume} sfx={SfxVolume} cpu={CpuLevel}");
         }
         catch (Exception ex)
         {
@@ -87,6 +95,8 @@ internal sealed class GameSettings
 
         MouseSensitivity = SensitivitySteps[NearestIndex(SensitivitySteps, MouseSensitivity)];
         FovDegrees = FovSteps[NearestIndex(FovSteps, FovDegrees)];
+        MasterVolume = VolumeSteps[NearestIndex(VolumeSteps, MasterVolume)];
+        SfxVolume = VolumeSteps[NearestIndex(VolumeSteps, SfxVolume)];
         // Accept current level names, abbreviations and the legacy Easy/Normal/Hard strings.
         CpuLevel = CpuLevel.Trim().ToLowerInvariant() switch
         {

@@ -74,6 +74,9 @@ internal static class Program
         2 => "WindowSize",
         3 => "MouseSensitivity",
         4 => "FovDegrees",
+        5 => "MusicEnabled",
+        6 => "MasterVolume",
+        7 => "SfxVolume",
         _ => "Unknown",
     };
 
@@ -264,6 +267,10 @@ internal static class Program
 
         // Networking / match state.
         NetworkServer? hostServer = null;
+        int hostSharePort = 0;
+        string? hostLanIp = null;
+        Task<string?>? hostExternalIpTask = null;
+        string? hostExternalIp = null;
         NetworkClient? netClient = null;
         BotClient? cpuBot = null;
         int cpuStartPort = -1;
@@ -698,6 +705,15 @@ internal static class Program
             settings.Save();
         }
 
+        void ApplyAudioSettings()
+        {
+            if (audio is null)
+                return;
+            audio.MasterVolume = (float)settings.MasterVolume;
+            audio.SfxVolume = (float)settings.SfxVolume;
+            audio.MusicEnabled = settings.MusicEnabled;
+        }
+
         void ChangeSetting(int row, int direction)
         {
             ClientLog.Write($"[settings] ChangeSetting row={row} ({SettingsRowName(row)}) dir={direction} | {WinSnap()}");
@@ -751,11 +767,36 @@ internal static class Program
                     settings.Save();
                     break;
                 }
+                case 5:
+                    settings.MusicEnabled = !settings.MusicEnabled;
+                    ApplyAudioSettings();
+                    settings.Save();
+                    break;
+                case 6:
+                {
+                    int idx = GameSettings.NearestIndex(GameSettings.VolumeSteps, settings.MasterVolume);
+                    idx = WrapIndex(idx + direction, GameSettings.VolumeSteps.Length);
+                    ClientLog.Write($"[settings] MasterVolume {settings.MasterVolume} -> {GameSettings.VolumeSteps[idx]}");
+                    settings.MasterVolume = GameSettings.VolumeSteps[idx];
+                    ApplyAudioSettings();
+                    settings.Save();
+                    break;
+                }
+                case 7:
+                {
+                    int idx = GameSettings.NearestIndex(GameSettings.VolumeSteps, settings.SfxVolume);
+                    idx = WrapIndex(idx + direction, GameSettings.VolumeSteps.Length);
+                    ClientLog.Write($"[settings] SfxVolume {settings.SfxVolume} -> {GameSettings.VolumeSteps[idx]}");
+                    settings.SfxVolume = GameSettings.VolumeSteps[idx];
+                    ApplyAudioSettings();
+                    settings.Save();
+                    break;
+                }
             }
 
             if (row != 0)
                 audio?.PlayUi(SoundId.UiSetting, pitch: direction > 0 ? 1.0f : 0.84f);
-            ClientLog.Write($"[settings] ChangeSetting done row={row}: fullscreen={settings.Fullscreen} vsync={settings.VSync} size={settings.WindowWidth}x{settings.WindowHeight} sens={settings.MouseSensitivity} fov={settings.FovDegrees} | {WinSnap()}");
+            ClientLog.Write($"[settings] ChangeSetting done row={row}: fullscreen={settings.Fullscreen} vsync={settings.VSync} size={settings.WindowWidth}x{settings.WindowHeight} sens={settings.MouseSensitivity} fov={settings.FovDegrees} music={settings.MusicEnabled} master={settings.MasterVolume} sfx={settings.SfxVolume} | {WinSnap()}");
         }
 
         void GoMain(string? message = null)
@@ -780,6 +821,8 @@ internal static class Program
             focusedField = 0;
             hoverButton = -1;
             menuFrames = 0;
+            // Prefetch the public IP while the player is on the multiplayer page so hosting shows it instantly.
+            hostExternalIpTask ??= HostAddresses.GetExternalIPv4Async();
             audio?.PlayUi(SoundId.UiClick);
         }
 
@@ -821,6 +864,8 @@ internal static class Program
                 hostServer = null;
             }
 
+            hostSharePort = 0;
+            hostLanIp = null;
             connectTask = null;
         }
 
@@ -904,6 +949,17 @@ internal static class Program
                 hostServer = new NetworkServer(port, dev ? 100 : Rules.StartingMinerals) { RequireBothPlayers = !dev };
                 hostServer.Start();
                 connectWasCpu = vsCpu;
+                if (!dev && !vsCpu)
+                {
+                    hostSharePort = hostServer.Port;
+                    hostLanIp = HostAddresses.GetLocalIPv4();
+                    hostExternalIpTask ??= HostAddresses.GetExternalIPv4Async();
+                    string internetStatus = hostExternalIp is not null
+                        ? $"{hostExternalIp}:{hostSharePort}"
+                        : hostExternalIpTask is null ? "unavailable" : "looking up";
+                    ClientLog.Write($"[host] listening on port {hostSharePort} | LAN={(hostLanIp is null ? "unavailable" : $"{hostLanIp}:{hostSharePort}")} | internet={internetStatus}");
+                }
+
                 // The human connects first (White); the CPU joins as Black once we are in.
                 if (vsCpu)
                     cpuStartPort = hostServer.Port;
@@ -924,15 +980,25 @@ internal static class Program
         void StartJoining()
         {
             string host = hostInput.Trim();
+            string portText = portInput.Trim();
+
+            // Accept both "IP" (port taken from the PORT field) and "IP:PORT" in the address field.
+            int colon = host.LastIndexOf(':');
+            if (colon > 0)
+            {
+                portText = host[(colon + 1)..].Trim();
+                host = host[..colon].Trim();
+            }
+
             if (host.Length == 0)
             {
-                status = "ERROR: ENTER A SERVER HOST";
+                status = "ERROR: ENTER A SERVER ADDRESS";
                 statusIsError = true;
                 audio?.PlayUi(SoundId.NetError);
                 return;
             }
 
-            if (!int.TryParse(portInput, out int port) || port <= 0 || port > 65535)
+            if (!int.TryParse(portText, out int port) || port <= 0 || port > 65535)
             {
                 status = "ERROR: INVALID PORT";
                 statusIsError = true;
@@ -940,6 +1006,9 @@ internal static class Program
                 return;
             }
 
+            // Normalize the fields so the parsed address is visible while connecting.
+            hostInput = host;
+            portInput = port.ToString();
             StopConnections();
             connectWasCpu = false;
             BeginConnect(host, port);
@@ -1095,6 +1164,8 @@ internal static class Program
                     AppendMenuChar('.');
                 else if (key == Key.Minus)
                     AppendMenuChar('-');
+                else if (key == Key.Semicolon)
+                    AppendMenuChar(':'); // Shift+; types the colon in "IP:PORT" (the key event carries no modifiers)
                 return;
             }
 
@@ -1625,6 +1696,7 @@ internal static class Program
             renderer.Initialize(window);
             ClientLog.Write($"[window] renderer initialized | {WinSnap()}");
             audio = GameAudio.TryCreate();
+            ApplyAudioSettings();
 
             input = window.CreateInput();
             keyboard = input.Keyboards.Count > 0 ? input.Keyboards[0] : null;
@@ -2026,6 +2098,28 @@ internal static class Program
                 menuMouseInitialized = false;
             }
 
+            // Music: main UI / menus play the "ending" track, in-game plays "level2".
+            audio?.SetMusic(screen == Screen.Playing ? MusicTrack.Battle : MusicTrack.Menu);
+
+            // Finish the asynchronous external-IP lookup (prefetched on the multiplayer page / when hosting).
+            if (hostExternalIpTask is not null && hostExternalIpTask.IsCompleted)
+            {
+                try
+                {
+                    hostExternalIp = hostExternalIpTask.IsCompletedSuccessfully ? hostExternalIpTask.Result : null;
+                }
+                catch
+                {
+                    hostExternalIp = null;
+                }
+
+                hostExternalIpTask = null;
+                string resolved = hostExternalIp is null
+                    ? "unavailable"
+                    : hostSharePort > 0 ? $"{hostExternalIp}:{hostSharePort}" : hostExternalIp;
+                ClientLog.Write($"[host] internet address resolved: {resolved}");
+            }
+
             // ----- Menu screens -----
             if (IsMenuScreen(screen))
             {
@@ -2122,6 +2216,7 @@ internal static class Program
                         hoverRow = hr;
                         renderer.RenderSettingsMenu(window, settings.Fullscreen, settings.VSync,
                             settings.WindowWidth, settings.WindowHeight, settings.MouseSensitivity, settings.FovDegrees,
+                            settings.MusicEnabled, settings.MasterVolume, settings.SfxVolume,
                             settingsRow, hr, hover, status, statusIsError);
                         break;
                     }
@@ -2347,6 +2442,7 @@ internal static class Program
 
             // Banner: syncing / waiting / countdown / GO / win-lose.
             string? banner = null;
+            string[]? bannerDetail = null;
             var bannerColor = new Vector4(1f, 0.90f, 0.45f, 1f);
             if (!haveSnapshot)
             {
@@ -2355,6 +2451,20 @@ internal static class Program
             else if (waiting)
             {
                 banner = "WAITING FOR OPPONENT...";
+                if (hostSharePort > 0)
+                {
+                    string portText = hostSharePort.ToString();
+                    string lan = hostLanIp is null ? "UNAVAILABLE" : $"{hostLanIp}:{portText}";
+                    string internet = hostExternalIpTask is not null
+                        ? "CHECKING..."
+                        : hostExternalIp is null ? "UNAVAILABLE" : $"{hostExternalIp}:{portText}";
+                    bannerDetail = new[]
+                    {
+                        $"LAN: {lan}",
+                        $"INTERNET: {internet}",
+                        "FRIENDS: MULTIPLAYER - ENTER ADDRESS - JOIN",
+                    };
+                }
             }
             else if (countdown > 0)
             {
@@ -2405,7 +2515,8 @@ internal static class Program
                 banner,
                 bannerColor,
                 haveTeam ? $"YOU: {teamName}" : null,
-                player.FovY);
+                player.FovY,
+                bannerDetail: bannerDetail);
 
             // Dev screenshot: capture once the networked state has settled.
             if (shotPath is not null)

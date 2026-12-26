@@ -14,8 +14,11 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private const int SampleRate = Synth.SampleRate;
     private const int Channels = 2;
     private const int MaxVoices = 32;
+    private const double MusicCrossfadeSeconds = 0.8;
+    private const double MusicCrossfadeFrames = MusicCrossfadeSeconds * SampleRate;
 
     private readonly SoundBank _bank;
+    private readonly Dictionary<MusicTrack, MusicLoop> _music;
     private readonly Voice[] _voices = new Voice[MaxVoices];
     private readonly ConcurrentQueue<PlayRequest> _pending = new();
     private readonly double[] _lastPlayed = new double[Enum.GetValues<SoundId>().Length];
@@ -27,7 +30,19 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
     private Vector3 _listenerPosition = new(7f, 1.6f, 13f);
     private Vector3 _listenerRight = Vector3.UnitX;
 
+    // Music state. _requestedMusic is written by the game thread and consumed on the audio thread.
+    private int _requestedMusic;
+    private int _musicCurrentId;
+    private MusicLoop? _musicCurrent;
+    private MusicLoop? _musicPrevious;
+    private int _musicCurrentPos;
+    private int _musicPreviousPos;
+    private double _musicFade = MusicCrossfadeFrames;
+    private float _musicGain;
+
     public float MasterVolume { get; set; } = 1f;
+    public float SfxVolume { get; set; } = 1f;
+    public bool MusicEnabled { get; set; } = true;
 
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels);
 
@@ -46,9 +61,10 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         public long Started;
     }
 
-    private GameAudio(SoundBank bank)
+    private GameAudio(SoundBank bank, Dictionary<MusicTrack, MusicLoop> music)
     {
         _bank = bank;
+        _music = music;
         for (int i = 0; i < _voices.Length; i++)
             _voices[i] = new Voice();
     }
@@ -58,7 +74,8 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         try
         {
             SoundBank bank = SoundBank.Build();
-            var audio = new GameAudio(bank);
+            Dictionary<MusicTrack, MusicLoop> music = MusicLibrary.LoadAll();
+            var audio = new GameAudio(bank, music);
             var output = new WaveOutEvent { DesiredLatency = 90, NumberOfBuffers = 3 };
             output.Init(audio);
             output.Play();
@@ -87,6 +104,12 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
 
         _output = null;
     }
+
+    /// <summary>
+    /// Requests the looping background music track. Safe to call every frame; the audio thread
+    /// crossfades when the requested track changes.
+    /// </summary>
+    public void SetMusic(MusicTrack track) => Volatile.Write(ref _requestedMusic, (int)track);
 
     /// <summary>Updates the first-person listener used for positioning world sounds.</summary>
     public void SetListener(Vector3 eyePosition, Vector3 forward)
@@ -125,12 +148,22 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         int frames = count / Channels;
         DrainPending();
 
+        int requestedMusic = Volatile.Read(ref _requestedMusic);
+        if (requestedMusic != _musicCurrentId)
+            SwitchMusic(requestedMusic);
+
         Voice[] voices = _voices;
-        float master = MasterVolume;
+        float master = Math.Clamp(MasterVolume, 0f, 1f);
+        float sfxGain = master * Math.Clamp(SfxVolume, 0f, 1f);
+        float musicTarget = MusicEnabled ? master : 0f;
+        float musicStep = 1f / (0.25f * SampleRate); // 250 ms fade for music on/off and volume changes
         for (int i = 0; i < frames; i++)
         {
+            _musicGain += Math.Clamp(musicTarget - _musicGain, -musicStep, musicStep);
             float left = 0f;
             float right = 0f;
+            if (_musicGain > 0.0001f)
+                MixMusic(ref left, ref right, _musicGain);
             for (int v = 0; v < voices.Length; v++)
             {
                 Voice voice = voices[v];
@@ -146,19 +179,81 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
                 }
 
                 float frac = (float)(voice.Position - idx);
-                float sample = (buf[idx] + (buf[idx + 1] - buf[idx]) * frac) * voice.Gain;
+                float sample = (buf[idx] + (buf[idx + 1] - buf[idx]) * frac) * voice.Gain * sfxGain;
                 left += sample * voice.PanLeft;
                 right += sample * voice.PanRight;
                 voice.Position += voice.Step;
             }
 
             int o = offset + i * Channels;
-            buffer[o] = SoftClip(left * master);
-            buffer[o + 1] = SoftClip(right * master);
+            buffer[o] = SoftClip(left);
+            buffer[o + 1] = SoftClip(right);
         }
 
         _clock += frames / (double)SampleRate;
         return frames * Channels;
+    }
+
+    private void SwitchMusic(int requested)
+    {
+        _musicCurrentId = requested;
+        MusicLoop? next = _music.TryGetValue((MusicTrack)requested, out MusicLoop? loop) ? loop : null;
+        if (ReferenceEquals(next, _musicCurrent))
+            return;
+
+        ClientLog.Write(next is null
+            ? $"[music] stopping ({(MusicTrack)requested} not available)"
+            : $"[music] playing {(MusicTrack)requested} ({next.Seconds:0.0}s seamless loop)");
+
+        if (_musicCurrent is not null && next is not null)
+        {
+            _musicPrevious = _musicCurrent;
+            _musicPreviousPos = _musicCurrentPos;
+            _musicFade = 0;
+        }
+        else
+        {
+            _musicPrevious = null;
+            _musicFade = MusicCrossfadeFrames;
+        }
+
+        _musicCurrent = next;
+        _musicCurrentPos = 0;
+    }
+
+    private void MixMusic(ref float left, ref float right, float gain)
+    {
+        MusicLoop? current = _musicCurrent;
+        if (current is null)
+            return;
+
+        float curL = current.Left[_musicCurrentPos];
+        float curR = current.Right[_musicCurrentPos];
+        if (++_musicCurrentPos >= current.Frames)
+            _musicCurrentPos = 0;
+
+        float curGain = 1f;
+        float prevGain = 0f;
+        float prevL = 0f;
+        float prevR = 0f;
+        MusicLoop? previous = _musicPrevious;
+        if (previous is not null)
+        {
+            float x = (float)Math.Clamp(_musicFade / MusicCrossfadeFrames, 0.0, 1.0);
+            // Equal-power crossfade so the handover does not dip in the middle.
+            curGain = MathF.Sin(x * (MathF.PI * 0.5f));
+            prevGain = MathF.Cos(x * (MathF.PI * 0.5f));
+            prevL = previous.Left[_musicPreviousPos];
+            prevR = previous.Right[_musicPreviousPos];
+            if (++_musicPreviousPos >= previous.Frames)
+                _musicPreviousPos = 0;
+            _musicFade += 1.0;
+            if (_musicFade >= MusicCrossfadeFrames)
+                _musicPrevious = null;
+        }
+
+        left += (curL * curGain + prevL * prevGain) * gain;
+        right += (curR * curGain + prevR * prevGain) * gain;
     }
 
     private void DrainPending()
@@ -227,19 +322,19 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
 
     private static float GainFor(SoundId id) => DbToLinear(id switch
     {
-        SoundId.UiHover => -30f,
-        SoundId.UiClick => -24f,
-        SoundId.UiBack => -25f,
-        SoundId.UiSelect => -25f,
-        SoundId.UiSetting => -26f,
-        SoundId.UiType => -30f,
-        SoundId.UiDeny => -18f,
+        SoundId.UiHover => -26f,
+        SoundId.UiClick => -20f,
+        SoundId.UiBack => -21f,
+        SoundId.UiSelect => -21f,
+        SoundId.UiSetting => -22f,
+        SoundId.UiType => -26f,
+        SoundId.UiDeny => -16f,
         SoundId.NetError => -16f,
-        SoundId.NetConnect => -22f,
+        SoundId.NetConnect => -20f,
         SoundId.PlayerJoin => -18f,
-        SoundId.PieceSelect or SoundId.PieceSelectKnight => -16f,
-        SoundId.PawnStep => -22f,
-        SoundId.PawnOrder => -22f,
+        SoundId.PieceSelect or SoundId.PieceSelectKnight => -14f,
+        SoundId.PawnStep => -18f,
+        SoundId.PawnOrder => -18f,
         SoundId.KnightHop or SoundId.KnightLand => -12f,
         SoundId.BishopSlide or SoundId.BishopLand => -13f,
         SoundId.RookSlide or SoundId.RookLand => -12f,
@@ -249,17 +344,17 @@ internal sealed class GameAudio : ISampleProvider, IDisposable
         SoundId.CaptureBishop => -7f,
         SoundId.CaptureRook => -6f,
         SoundId.CaptureQueen => -4f,
-        SoundId.MineChip => -15f,
+        SoundId.MineChip => -12f,
         SoundId.MineBreak => -9f,
-        SoundId.Deposit => -16f,
+        SoundId.Deposit => -13f,
         SoundId.BuyPawn or SoundId.BuyKnight or SoundId.BuyBishop or SoundId.BuyRook or SoundId.BuyQueen => -12f,
-        SoundId.FootstepStone or SoundId.FootstepGrass or SoundId.FootstepMineral => -24f,
-        SoundId.Jump => -22f,
-        SoundId.Land => -18f,
-        SoundId.CountdownTick => -14f,
+        SoundId.FootstepStone or SoundId.FootstepGrass or SoundId.FootstepMineral => -20f,
+        SoundId.Jump => -18f,
+        SoundId.Land => -16f,
+        SoundId.CountdownTick => -12f,
         SoundId.Go => -9f,
         SoundId.Win or SoundId.Lose => -6f,
-        SoundId.WaitChime => -20f,
+        SoundId.WaitChime => -17f,
         _ => -18f,
     });
 

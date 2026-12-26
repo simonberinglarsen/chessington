@@ -8,7 +8,7 @@ internal readonly record struct UiRect(float X, float Y, float W, float H)
 /// <summary>Shared menu geometry used by both the menu renderers and the mouse hit-testing in Program.</summary>
 internal static class MenuLayout
 {
-    public const int SettingsRowCount = 5;
+    public const int SettingsRowCount = 8;
 
     public static (UiRect Multiplayer, UiRect SinglePlayer, UiRect Settings, UiRect Exit) MainMenu(float w, float h)
     {
@@ -72,33 +72,41 @@ internal static class MenuLayout
         return (back, prev, plate, next, start);
     }
 
-    public static (UiRect Back, UiRect[] Rows, float Header1Y, float Header2Y, UiRect BackToMenu) Settings(float w, float h)
+    public static (UiRect Back, UiRect[] Rows, float Header1Y, float Header2Y, float Header3Y, UiRect BackToMenu) Settings(float w, float h)
     {
         float s = h / 800f;
         var back = BackButton(w, h);
         float rw = 640f * s;
-        float rh = 32f * s;
-        float step = 38f * s;
+        float rh = 30f * s;
+        float step = 35f * s;
+        float sectionGap = 44f * s;
         float x = w * 0.5f - rw * 0.5f;
 
         var rows = new UiRect[SettingsRowCount];
-        float y0 = h * 0.26f;
+        float y0 = h * 0.24f;
         rows[0] = new UiRect(x, y0, rw, rh);
         rows[1] = new UiRect(x, y0 + step, rw, rh);
         rows[2] = new UiRect(x, y0 + step * 2f, rw, rh);
 
-        // Controls block starts below the Display rows (Leave a gap for the "CONTROLS" header).
-        float controlsY = y0 + step * 2f + rh + 46f * s;
+        // Controls block starts below the Display rows (leave a gap for the "CONTROLS" header).
+        float controlsY = y0 + step * 2f + rh + sectionGap;
         rows[3] = new UiRect(x, controlsY, rw, rh);
         rows[4] = new UiRect(x, controlsY + step, rw, rh);
 
+        // Audio block starts below the Controls rows (gap for the "AUDIO" header).
+        float audioY = controlsY + step + rh + sectionGap;
+        rows[5] = new UiRect(x, audioY, rw, rh);
+        rows[6] = new UiRect(x, audioY + step, rw, rh);
+        rows[7] = new UiRect(x, audioY + step * 2f, rw, rh);
+
         float header1Y = y0 - 34f * s;
         float header2Y = controlsY - 34f * s;
+        float header3Y = audioY - 34f * s;
 
         float bw = 300f * s;
         float bh = 56f * s;
-        var backToMenu = new UiRect((w - bw) * 0.5f, h * 0.68f, bw, bh);
-        return (back, rows, header1Y, header2Y, backToMenu);
+        var backToMenu = new UiRect((w - bw) * 0.5f, h * 0.72f, bw, bh);
+        return (back, rows, header1Y, header2Y, header3Y, backToMenu);
     }
 
     public static UiRect StatsBackButton(float w, float h)

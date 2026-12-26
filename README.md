@@ -15,10 +15,11 @@ You spawn in first person on a 14×14 voxel floor with an 8×8 chessboard in the
 - **Chess movement** — knights jump in L-shapes; bishops/rooks/queens slide fast (14 tiles/s) and are blocked by minerals and every piece; landing on an enemy captures it; only one piece per square; every piece and pawn is confined to the 8×8 board (the outer grass ring is for the first-person player only)
 - **Click-to-command RTS controls** — thick white hover boxes, yellow selection box, green/red destination square, 5-slot hotbar with smooth shaded piece icons (scroll wheel / 1–5 to select, right-click to buy)
 - **Look & feel** — real-time shadow mapping (PCF), smooth-shaded polished pieces with specular highlights and rim light, gradient sky with drifting voxel clouds and a cloud sea below, HDR bloom, god rays, vignette and FXAA, shaped particle effects (slide dust, knight-landing rings, debris, shockwave capture bursts, purchase/deposit sparkles, ambient motes), camera shake on captures, mining squash-and-stretch animation, HUD with glowing gem row, reserve bar and stats screen
-- **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen
+- **Online 1v1 multiplayer** — host-and-play or dedicated headless server, 3-2-1 countdown, 60 Hz authoritative simulation and snapshots, win detection (`YOU WIN!` / `YOU LOSE!`) and a post-match stats screen. While hosting, the host's LAN and internet `IP:PORT` are shown on screen in the waiting banner (and printed by the dedicated server) so they can be shared; friends can join with either `IP` or `IP:PORT` in one field
 - **Single player vs CPU** — **SINGLE PLAYER** → pick one of seven tiers (**CLUB PLAYER / TOURNAMENT PLAYER / NATIONAL MASTER / FIDE MASTER / INTERNATIONAL MASTER / GRANDMASTER / SUPER GRANDMASTER**) → **START** begins a local match against a Computer opponent (you are White, CPU is Black). The four lowest tiers are gentler than the old Easy (slower reactions, slower command rate, no lookahead); **INTERNATIONAL MASTER** is the old Easy, **GRANDMASTER** (default) the old Normal and **SUPER GRANDMASTER** the old Hard. The CPU reacts with a human-like delay and plays real strategies: greedy pawn economy into a queen, rook rushes, knight raids, and the double-pawn hole + knight outpost trap
-- **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity and field of view; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. Every menu page renders the live 3D arena behind it with the camera slowly orbiting the board; the main menu shows a Minecraft-style voxel **CHESSINGTON** logo (3D block letters rendered from above into a 2D texture) above MULTIPLAYER / SINGLE PLAYER / SETTINGS button bars centred over the arena
+- **Settings & fullscreen** — **SETTINGS** (from the main menu) toggles fullscreen, VSync, window size, mouse sensitivity, field of view, music on/off, master level and SFX level; settings are saved to `settings.json` next to the client. **F11** toggles borderless fullscreen from any screen, including mid-match. Every menu page renders the live 3D arena behind it with the camera slowly orbiting the board; the main menu shows a Minecraft-style voxel **CHESSINGTON** logo (3D block letters rendered from above into a 2D texture) above MULTIPLAYER / SINGLE PLAYER / SETTINGS button bars centred over the arena
 - **Offline bot arena** — the same AI brain can self-play matches headless as fast as the CPU allows, to test and tune strategies
+- **Music** — bundled CC0 chiptune loops by Juhani Junkala: `ending` plays on the main UI/menus and `level2` plays in-game; both loop seamlessly and crossfade when a match starts or ends
 
 | Menu | Stats |
 | --- | --- |
@@ -39,8 +40,8 @@ Unzip and run `Chessington.Client.exe` (no .NET install needed). Run `Chessingto
 
 ### Two-player quick start
 
-1. **Host:** launch `Chessington.Client.exe`, keep `SERVER HOST` as `127.0.0.1` (or your LAN IP) and `PORT` as `25000`, click **HOST GAME** (or press `F1`). You are **White**.
-2. **Join:** launch a second client, set `SERVER HOST` to the host's IP, click **JOIN GAME** (or press `Enter`). You are **Black**.
+1. **Host:** launch `Chessington.Client.exe`, keep `PORT` as `25000`, click **HOST** (or press `F1`). You are **White**. While waiting for an opponent the game shows your **LAN** and **INTERNET** address (`IP:PORT`) — tell one of them to your friend (same Wi-Fi/LAN: use the LAN address; over the internet: use the INTERNET address and make sure port `25000` is forwarded/ allowed through your firewall on the host machine).
+2. **Join:** launch a second client, enter the address your friend gave you (`IP` or `IP:PORT`) in **HOST ADDRESS**, click **JOIN** (or press `Enter`). You are **Black**.
 3. When both players are connected a **3-2-1 countdown** starts, then **GO!** — mine minerals, buy pieces, capture all enemy pieces to win.
 
 > On another machine the host must allow the game / port `25000` through the firewall and be reachable on the network.
@@ -55,7 +56,7 @@ Unzip and run `Chessington.Client.exe` (no .NET install needed). Run `Chessingto
 dotnet run --project src/Chessington.Server.Host -- 25000
 ```
 
-Then both players start the client and click **JOIN GAME** with the server's IP.
+The server console prints its **LAN** and **INTERNET** address (`IP:PORT`) at startup. Then both players start the client and click **JOIN GAME** with that address.
 
 ### Run from source
 
@@ -71,12 +72,12 @@ dotnet run --project src/Chessington.Client
 | Input | Action |
 | --- | --- |
 | Main: click a button, or `Up`/`Down` + `Enter` | Open **MULTIPLAYER**, **SINGLE PLAYER**, **SETTINGS** or click **EXIT GAME** to quit |
-| Multiplayer: click a field or `Tab`, type, `Backspace` | Edit **IP** / **PORT** |
+| Multiplayer: click a field or `Tab`, type, `Backspace` | Edit **HOST ADDRESS** (`IP` or `IP:PORT`) / **PORT** |
 | Multiplayer: `F1` or click **HOST** | Create a multiplayer game on that port (you are White) |
-| Multiplayer: `Enter` or click **JOIN** | Join the game at IP:PORT |
+| Multiplayer: `Enter` or click **JOIN** | Join the game at the host address (the port field is used when no `:PORT` is entered) |
 | Single player: `Left`/`Right`, click the `<` / `>` arrows or press `1`–`7` | Choose **CLUB PLAYER**, **TOURNAMENT PLAYER**, **NATIONAL MASTER (NM)**, **FIDE MASTER (FM)**, **INTERNATIONAL MASTER (IM — old Easy)**, **GRANDMASTER (GM — old Normal, default)** or **SUPER GRANDMASTER (SGM — old Hard)**; the current tier, a description and an EASIER → STRONGER meter are shown |
 | Single player: `Enter` or click **START** | Start a single-player match vs the CPU (you are White, CPU is Black) |
-| Settings: `Up`/`Down` to select, `Left`/`Right`/`Enter` to change | Fullscreen, VSync, Window size, Mouse sensitivity, Field of view |
+| Settings: `Up`/`Down` to select, `Left`/`Right`/`Enter` to change | Fullscreen, VSync, Window size, Mouse sensitivity, Field of view, Music on/off, Master level (0–100%), SFX level (0–100%) |
 | `F11` (any screen, also mid-match) | Toggle borderless fullscreen; the setting is saved |
 | `Esc` | Back to the main menu; quit from the main menu |
 
@@ -165,6 +166,10 @@ dotnet build
 dotnet publish src/Chessington.Client -c Release -r win-x64 --self-contained true -o artifacts/client
 dotnet publish src/Chessington.Server.Host -c Release -r win-x64 --self-contained true -o artifacts/server
 ```
+
+## Credits
+
+- Menu music (`ending.mp3`) and in-game music (`level2.mp3`) from **"5 Chiptunes (Action)"** by Juhani Junkala (SubspaceAudio), released under CC0 — https://opengameart.org/content/5-chiptunes-action
 
 ## License
 

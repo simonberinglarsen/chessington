@@ -184,7 +184,8 @@ internal sealed partial class VoxelRenderer : IDisposable
         Vector4? bannerColor = null,
         string? teamLabel = null,
         float fovY = PlayerController.DefaultFovYDegrees * MathF.PI / 180f,
-        bool drawHud = true)
+        bool drawHud = true,
+        string[]? bannerDetail = null)
     {
         if (_gl is null)
             return;
@@ -216,7 +217,7 @@ internal sealed partial class VoxelRenderer : IDisposable
         if (drawHud)
         {
             BuildHud(minerals, selectedSlot, selectedPiece, mouseCaptured, flashSlot, flashSuccess, flashAmount, _fbW, _fbH,
-                banner, bannerColor ?? new Vector4(1f, 0.90f, 0.45f, 1f), teamLabel);
+                banner, bannerColor ?? new Vector4(1f, 0.90f, 0.45f, 1f), teamLabel, bannerDetail);
         }
         else
         {
@@ -1774,7 +1775,8 @@ internal sealed partial class VoxelRenderer : IDisposable
         float h,
         string? banner,
         Vector4 bannerColor,
-        string? teamLabel)
+        string? teamLabel,
+        string[]? bannerDetail = null)
     {
         _hudVerts.Clear();
         _hudBatches.Clear();
@@ -1977,15 +1979,42 @@ internal sealed partial class VoxelRenderer : IDisposable
         float statusWidth = MeasureText(status, hintScale);
         AddHudText(status, (w - statusWidth) * 0.5f, rowY - 5f * hintScale - 8f, hintScale, statusTint, shadow: true);
 
-        // Big centre banner (waiting / countdown / GO / win / lose).
+        // Big centre banner (waiting / countdown / GO / win / lose) with optional detail lines.
         if (!string.IsNullOrEmpty(banner))
         {
             int bannerScale = scale + 1;
             float bw = MeasureText(banner, bannerScale);
             float by = h * 0.22f;
-            AddHudSolidRect(w * 0.5f - bw * 0.5f - 18f, by - 9f, w * 0.5f + bw * 0.5f + 18f, by + 5f * bannerScale + 9f,
-                new Vector4(0f, 0f, 0f, 0.48f));
+            int detailScale = hintScale;
+            float detailStep = 10f * detailScale;
+            float detailTop = by + 5f * bannerScale + 20f;
+            float detailWidth = 0f;
+            bool hasDetail = bannerDetail is { Length: > 0 };
+            if (hasDetail)
+            {
+                foreach (string line in bannerDetail!)
+                    detailWidth = MathF.Max(detailWidth, MeasureText(line, detailScale));
+            }
+
+            float panelHalfW = MathF.Max(bw, detailWidth) * 0.5f + 18f;
+            float panelBottom = hasDetail
+                ? detailTop + bannerDetail!.Length * detailStep
+                : by + 5f * bannerScale + 9f;
+            AddHudSolidRect(w * 0.5f - panelHalfW, by - 9f, w * 0.5f + panelHalfW, panelBottom,
+                new Vector4(0f, 0f, 0f, 0.52f));
             AddHudText(banner, (w - bw) * 0.5f, by, bannerScale, bannerColor, shadow: true);
+
+            if (hasDetail)
+            {
+                float y = detailTop;
+                var detailTint = new Vector4(0.93f, 0.97f, 1f, 0.97f);
+                foreach (string line in bannerDetail!)
+                {
+                    float lw = MeasureText(line, detailScale);
+                    AddHudText(line, (w - lw) * 0.5f, y, detailScale, detailTint, shadow: true);
+                    y += detailStep;
+                }
+            }
         }
     }
 
@@ -2229,7 +2258,7 @@ internal sealed partial class VoxelRenderer : IDisposable
         DrawBackButton(layout.Back, hoverButton == 0, s, small);
 
         Vector4 labelColor = new(0.72f, 0.82f, 0.95f, 1f);
-        AddHudText("IP", layout.IpField.X + 4f, layout.IpField.Y - 5f * baseScale - 8f * s, baseScale, labelColor, shadow: false);
+        AddHudText("HOST ADDRESS (IP OR IP:PORT)", layout.IpField.X + 4f, layout.IpField.Y - 5f * baseScale - 8f * s, baseScale, labelColor, shadow: false);
         AddHudText("PORT", layout.PortField.X + 4f, layout.PortField.Y - 5f * baseScale - 8f * s, baseScale, labelColor, shadow: false);
         DrawMenuField(layout.IpField, ip, focusedField == 0, baseScale, s);
         DrawMenuField(layout.PortField, port, focusedField == 1, baseScale, s);
@@ -2240,6 +2269,13 @@ internal sealed partial class VoxelRenderer : IDisposable
             new Vector4(0.15f, 0.48f, 0.30f, 1f), new Vector4(0.23f, 0.66f, 0.42f, 1f), baseScale, s);
 
         DrawOverlayStatus(w, h * 0.72f, status, statusIsError, small);
+
+        // Host/join hint under the status line.
+        const string hint = "HOST: SHARE THE ADDRESSES SHOWN WHILE WAITING  -  JOIN: ENTER THAT IP OR IP:PORT";
+        float hw = MeasureText(hint, small);
+        if (hw <= w * 0.92f)
+            AddHudText(hint, (w - hw) * 0.5f, h * 0.72f + 5f * small + 18f * s, small, new Vector4(0.72f, 0.80f, 0.92f, 0.9f), shadow: true);
+
         EndOverlay(window, clearColor: false);
     }
 
@@ -2368,6 +2404,9 @@ internal sealed partial class VoxelRenderer : IDisposable
         int windowH,
         double sensitivity,
         double fovDegrees,
+        bool musicEnabled,
+        double masterVolume,
+        double sfxVolume,
         int selectedRow,
         int hoverRow,
         int hoverButton,
@@ -2384,8 +2423,13 @@ internal sealed partial class VoxelRenderer : IDisposable
         Vector4 accent = new(0.55f, 0.80f, 1f, 1f);
         AddHudText("DISPLAY", layout.Rows[0].X + 4f * s, layout.Header1Y, baseScale, accent, shadow: false);
         AddHudText("CONTROLS", layout.Rows[0].X + 4f * s, layout.Header2Y, baseScale, accent, shadow: false);
+        AddHudText("AUDIO", layout.Rows[0].X + 4f * s, layout.Header3Y, baseScale, accent, shadow: false);
 
-        string[] labels = { "FULLSCREEN (F11)", "VSYNC", "WINDOW SIZE", "MOUSE SENSITIVITY", "FIELD OF VIEW" };
+        string[] labels =
+        {
+            "FULLSCREEN (F11)", "VSYNC", "WINDOW SIZE", "MOUSE SENSITIVITY", "FIELD OF VIEW",
+            "MUSIC", "MASTER LEVEL", "SFX LEVEL",
+        };
         string[] values =
         {
             fullscreen ? "[ ON ]" : "[ OFF ]",
@@ -2393,6 +2437,9 @@ internal sealed partial class VoxelRenderer : IDisposable
             $"< {windowW}X{windowH} >",
             $"< {sensitivity.ToString("0.00", CultureInfo.InvariantCulture)}X >",
             $"< {fovDegrees.ToString("0", CultureInfo.InvariantCulture)} DEG >",
+            musicEnabled ? "[ ON ]" : "[ OFF ]",
+            $"< {(int)Math.Round(masterVolume * 100)}% >",
+            $"< {(int)Math.Round(sfxVolume * 100)}% >",
         };
 
         Vector4 labelColor = new(0.84f, 0.90f, 0.98f, 1f);
@@ -2422,15 +2469,16 @@ internal sealed partial class VoxelRenderer : IDisposable
             AddHudText(labels[i], labelX, ty, baseScale, labelColor, shadow: false);
 
             float vw = MeasureText(values[i], baseScale);
-            bool isOn = i == 0 ? fullscreen : vsync;
-            Vector4 vc = i <= 1 ? (isOn ? onColor : offColor) : valueColor;
+            bool isToggle = i is 0 or 1 or 5;
+            bool isOn = i == 0 ? fullscreen : i == 1 ? vsync : musicEnabled;
+            Vector4 vc = isToggle ? (isOn ? onColor : offColor) : valueColor;
             AddHudText(values[i], valueRight - vw, ty, baseScale, vc, shadow: false);
         }
 
         DrawMenuButton(layout.BackToMenu, "BACK TO MENU", hoverButton == 1,
             new Vector4(0.20f, 0.22f, 0.30f, 1f), new Vector4(0.30f, 0.34f, 0.46f, 1f), baseScale, s);
 
-        DrawOverlayStatus(w, h * 0.77f, status, statusIsError, small);
+        DrawOverlayStatus(w, h * 0.83f, status, statusIsError, small);
         EndOverlay(window, clearColor: false);
     }
 
