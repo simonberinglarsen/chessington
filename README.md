@@ -33,8 +33,8 @@ Grab the latest release from the [Releases page](https://github.com/simonberingl
 
 | Asset | Description |
 | --- | --- |
-| `Chessington-Client-win-x64-v0.2.0.zip` | Game client (Windows x64, self-contained) — includes host-and-play and join menu |
-| `Chessington-Server-win-x64-v0.2.0.zip` | Dedicated headless server (Windows x64, self-contained) |
+| `Chessington-Client-win-x64-v0.3.0.zip` | Game client (Windows x64, self-contained) — includes host-and-play and join menu |
+| `Chessington-Server-win-x64-v0.3.0.zip` | Dedicated headless server (Windows x64, self-contained) |
 
 Unzip and run `Chessington.Client.exe` (no .NET install needed). Run `Chessington.Server.Host.exe [port]` for a dedicated server (default port `25000`).
 
